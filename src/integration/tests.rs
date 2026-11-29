@@ -1,3 +1,4 @@
+use super::actions::{write_install_target, write_uninstall_target};
 use super::command::*;
 use super::config_edit::*;
 use super::env::*;
@@ -2786,8 +2787,8 @@ fn opencode_hard_link_rejection_precedes_install_and_uninstall_asset_changes() {
     fs::hard_link(&config, &alias).unwrap();
     let target = crate::api::schema::IntegrationTarget::Opencode;
     for error in [
-        install_target(target).unwrap_err(),
-        uninstall_target(target).unwrap_err(),
+        write_install_target(target).unwrap_err(),
+        write_uninstall_target(target).unwrap_err(),
     ] {
         assert!(error.to_string().contains("multiple hard links"));
         assert!(error.to_string().contains("cli.json"));
@@ -2860,8 +2861,8 @@ fn opencode_recovery_copy_blocks_retry_before_parsing_or_asset_changes() {
             fs::remove_file(&config).unwrap();
         }
         for error in [
-            install_target(target).unwrap_err(),
-            uninstall_target(target).unwrap_err(),
+            write_install_target(target).unwrap_err(),
+            write_uninstall_target(target).unwrap_err(),
         ] {
             assert!(error.to_string().contains("recovery copy"), "{error}");
             assert!(error.to_string().contains("cli.json.herdr-backup"));
@@ -2878,7 +2879,7 @@ fn opencode_recovery_copy_blocks_retry_before_parsing_or_asset_changes() {
     fs::rename(&backup, &linked_backup).unwrap();
     if symlink_file(&referent, &config) {
         let link_before = fs::read_link(&config).unwrap();
-        let error = install_target(target).unwrap_err();
+        let error = write_install_target(target).unwrap_err();
         assert!(error.to_string().contains("preferences.json.herdr-backup"));
         assert_eq!(fs::read_link(&config).unwrap(), link_before);
     }

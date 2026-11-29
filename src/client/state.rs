@@ -141,7 +141,8 @@ impl ClientState {
             draw_host_cursor: false,
             detached_process_children: Vec::new(),
             shell: Some(shell::ClientShellState::new(
-                shell::ClientShellConfig::from_config(&crate::config::Config::default()),
+                shell::ClientShellConfig::from_config(&crate::config::Config::default())
+                    .without_inspector_chrome(),
             )),
         }
     }

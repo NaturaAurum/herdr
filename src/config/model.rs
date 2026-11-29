@@ -934,6 +934,18 @@ impl<'de> Deserialize<'de> for PaneBordersConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InspectorSectionConfig {
+    Gh,
+    Diff,
+    Usage,
+}
+
+impl InspectorSectionConfig {
+    pub const DEFAULT: [Self; 3] = [Self::Gh, Self::Diff, Self::Usage];
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
@@ -948,6 +960,13 @@ pub struct UiConfig {
     pub sidebar_collapsed_mode: SidebarCollapsedModeConfig,
     /// Terminal width at or below which Herdr uses the mobile single-column layout. Default: 64.
     pub mobile_width_threshold: u16,
+    /// Show the bottom footer and its right-side inspector panel. Default: true.
+    pub inspector_footer: bool,
+    /// Preferred inspector width in columns before a dragged width is remembered. Default: 60.
+    pub inspector_width: u16,
+    /// Inspector sections, in footer, tab and keyboard-cycle order. Omit a section to hide it.
+    /// Default: ["gh", "diff", "usage"].
+    pub inspector_sections: Vec<InspectorSectionConfig>,
     /// Capture mouse input for Herdr's mouse UI. Default: true.
     pub mouse_capture: bool,
     /// Copy text selected with the mouse. Default: true.
@@ -1190,7 +1209,7 @@ impl Default for KeysConfig {
 impl Default for WorktreesConfig {
     fn default() -> Self {
         Self {
-            directory: "~/.herdr/worktrees".into(),
+            directory: "~/.herdrd/worktrees".into(),
         }
     }
 }
@@ -1204,6 +1223,9 @@ impl Default for UiConfig {
             sidebar_start_collapsed: false,
             sidebar_collapsed_mode: SidebarCollapsedModeConfig::Compact,
             mobile_width_threshold: DEFAULT_MOBILE_WIDTH_THRESHOLD,
+            inspector_footer: true,
+            inspector_width: 60,
+            inspector_sections: InspectorSectionConfig::DEFAULT.to_vec(),
             mouse_capture: true,
             copy_on_select: true,
             host_cursor: HostCursorModeConfig::Auto,
@@ -1570,7 +1592,7 @@ tab_bar_right_separator = " · "
     #[test]
     fn worktrees_directory_defaults_and_parses() {
         let default_config = Config::default();
-        assert_eq!(default_config.worktrees.directory, "~/.herdr/worktrees");
+        assert_eq!(default_config.worktrees.directory, "~/.herdrd/worktrees");
 
         let toml = r#"
 [worktrees]
@@ -1732,6 +1754,32 @@ sidebar_collapsed_mode = "hidden"
         assert_eq!(validated_sidebar_bounds(0, u16::MAX), Some((0, u16::MAX)));
         assert_eq!(validated_sidebar_bounds(50, 30), None);
         assert_eq!(validated_sidebar_bounds(u16::MAX, 0), None);
+    }
+
+    #[test]
+    fn inspector_settings_default_on_and_parse() {
+        let default_config = Config::default();
+        assert!(default_config.ui.inspector_footer);
+        assert_eq!(default_config.ui.inspector_width, 60);
+        assert_eq!(
+            default_config.ui.inspector_sections,
+            InspectorSectionConfig::DEFAULT
+        );
+
+        let toml = r#"
+[ui]
+inspector_footer = false
+inspector_width = 48
+inspector_sections = ["usage", "gh"]
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert!(!config.ui.inspector_footer);
+        assert_eq!(config.ui.inspector_width, 48);
+        assert_eq!(
+            config.ui.inspector_sections,
+            [InspectorSectionConfig::Usage, InspectorSectionConfig::Gh]
+        );
+        assert!(toml::from_str::<Config>("[ui]\ninspector_sections = [\"nope\"]").is_err());
     }
 
     #[test]

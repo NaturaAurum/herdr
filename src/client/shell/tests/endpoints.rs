@@ -59,7 +59,9 @@ fn current_workspace_view() -> crate::api::schema::AgentViewSetParams {
 }
 
 fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -95,7 +97,7 @@ fn workspace_navigation_waits_for_the_target_presentation_fence() {
         let config: Config =
             toml::from_str("[keys]\nnext_workspace = 'ctrl+down'\nprevious_workspace = 'ctrl+up'")
                 .unwrap();
-        state.config = ClientShellConfig::from_config(&config);
+        state.config = ClientShellConfig::from_config(&config).without_inspector_chrome();
         let mut projection = snapshot();
         projection.boot_id = "remote-boot".into();
         let mut second = projection.workspaces[0].clone();
@@ -711,6 +713,7 @@ fn agent_navigation_keeps_scroll_when_target_is_visible() {
         &state.endpoints,
         &state.active_endpoint_id,
         state.config.agent_panel_sort,
+        state.agent_folds(),
     );
     let index = targets
         .iter()
@@ -917,7 +920,9 @@ fn live_catalog_active_removal_does_not_retain_remote_projection_or_input() {
 #[test]
 fn machine_navigation_does_not_require_a_local_snapshot_or_surface() {
     for (cols, rows) in [(100, 28), (36, 18)] {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ClientShellState::new(
+            ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+        );
         let profile = remote_profile();
         let remote = ClientEndpointId::Ssh(profile.id.clone());
         state.set_endpoint_catalog(&[profile]);
@@ -1450,7 +1455,8 @@ fn aggregate_agents_use_configured_rows_machine_token_and_status_colors() {
         AgentSidebarToken::Machine,
         AgentSidebarToken::Agent,
     ]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome());
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1510,7 +1516,8 @@ fn current_workspace_agent_view_excludes_same_workspace_id_on_other_machine() {
     let mut config = Config::default();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome());
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1576,7 +1583,8 @@ fn current_workspace_or_blocked_keeps_foreign_attention_only() {
     let mut config = Config::default();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome());
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1646,7 +1654,8 @@ fn selected_default_view_ignores_inactive_endpoint_projection() {
     let mut config = Config::default();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome());
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1694,7 +1703,9 @@ fn selected_default_view_ignores_inactive_endpoint_projection() {
 
 #[test]
 fn newer_snapshot_does_not_reuse_stale_agent_view_projection() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     let mut local = snapshot();
     local.agent_view_label = Some("current space".into());
     state.set_snapshot(Box::new(local.clone()));
@@ -1743,7 +1754,8 @@ fn legacy_custom_views_keep_v1_per_endpoint_projection() {
     let mut config = Config::default();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome());
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1789,7 +1801,8 @@ fn selected_custom_sort_orders_rendering_and_indexed_navigation() {
     config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome());
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1851,7 +1864,9 @@ fn selected_position_sort_uses_public_tab_and_pane_numbers() {
         AgentViewSortOrder,
     };
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     let mut selected = snapshot();
     selected.agent_view_label = Some("positions".into());
 
@@ -1904,6 +1919,7 @@ fn selected_position_sort_uses_public_tab_and_pane_numbers() {
         &state.endpoints,
         &state.active_endpoint_id,
         crate::config::AgentPanelSortConfig::Priority,
+        state.agent_folds(),
     )
     .into_iter()
     .map(|row| row.agent.name.as_deref().expect("agent name"))
@@ -1920,7 +1936,8 @@ fn aggregate_priority_uses_client_observed_recency_across_machines() {
     config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome());
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -2543,7 +2560,9 @@ fn navigator_uses_machine_parents_only_for_federated_clients() {
         assert_eq!(prefix, expected, "{target:?}");
     }
 
-    let mut local = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut local = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     local.set_snapshot(Box::new(snapshot()));
     local.set_pane_surface(surface());
     let frame = local.compose(100, 28).expect("local-only sidebar");

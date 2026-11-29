@@ -10,6 +10,8 @@ pub struct GitSpaceMetadata {
     pub repo_name: String,
     pub repo_root: PathBuf,
     pub is_linked_worktree: bool,
+    /// Branch named by `branch.<current>.herdr-parent`; filled by status refresh only.
+    pub worktree_parent_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +62,10 @@ pub fn git_worktree_info(cwd: &Path) -> Option<GitWorktreeInfo> {
 
 pub fn git_space_metadata(cwd: &Path) -> Option<GitSpaceMetadata> {
     let info = git_worktree_info(cwd)?;
-    Some(git_space_metadata_from_info(&info))
+    let mut space = git_space_metadata_from_info(&info);
+    space.worktree_parent_branch =
+        git_branch(cwd).and_then(|branch| super::config::read_herdr_parent(&info, &branch));
+    Some(space)
 }
 
 pub(crate) fn automatic_workspace_label(cwd: &Path, repo_root: &Path) -> String {
@@ -98,6 +103,7 @@ pub(super) fn git_space_metadata_from_info(info: &GitWorktreeInfo) -> GitSpaceMe
         repo_name,
         repo_root: info.repo_root.clone(),
         is_linked_worktree: info.is_linked_worktree,
+        worktree_parent_branch: None,
     }
 }
 

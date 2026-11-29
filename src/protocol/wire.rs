@@ -1029,9 +1029,19 @@ pub struct ClientShellWorkspace {
     pub git_ahead_behind: Option<(usize, usize)>,
     pub tokens: Vec<(String, String)>,
     pub worktree: Option<ClientShellWorktree>,
+    /// Resolved open parent workspace. Never part of the serde/bincode shape: the endpoint JSON
+    /// snapshot carries it in a sibling `worktree_parents` map (see `protocol::endpoint`).
+    #[serde(skip)]
+    pub worktree_parent_id: Option<String>,
     pub focused: bool,
     #[serde(deserialize_with = "deserialize_client_shell_agent_status")]
     pub agent_status: crate::api::schema::AgentStatus,
+}
+
+impl ClientShellWorkspace {
+    pub fn worktree_parent_id(&self) -> Option<&str> {
+        self.worktree_parent_id.as_deref()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2828,6 +2838,7 @@ mod tests {
                 git_ahead_behind: None,
                 tokens: Vec::new(),
                 worktree: None,
+                worktree_parent_id: None,
                 focused: true,
                 agent_status: crate::api::schema::AgentStatus::Idle,
             }],

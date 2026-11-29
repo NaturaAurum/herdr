@@ -21,6 +21,7 @@ mod global_menu;
 mod graphics;
 mod input;
 mod input_source;
+mod inspector;
 mod link_hover;
 mod mobile;
 mod mouse;
@@ -39,6 +40,7 @@ mod worktrees;
 use text_editor::TextEditor;
 use word_selection::ClientWordSelection;
 
+pub(super) use inspector::InspectorResult;
 pub(in crate::client::shell) use render::sidebar;
 pub(crate) use state::*;
 #[cfg(test)]

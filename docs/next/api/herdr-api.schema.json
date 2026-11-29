@@ -1125,6 +1125,13 @@
                   "type": "null"
                 }
               ]
+            },
+            "worktree_parent_id": {
+              "description": "Open workspace of the same repo named by `branch.<branch>.herdr-parent`, when resolvable.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -10623,6 +10630,13 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "worktree_parent_id": {
+              "description": "Open workspace of the same repo named by `branch.<branch>.herdr-parent`, when resolvable.",
+              "type": [
+                "string",
+                "null"
               ]
             }
           },

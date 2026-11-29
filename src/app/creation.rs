@@ -386,6 +386,16 @@ impl App {
     }
 
     pub(super) fn workspace_info(&self, index: usize) -> crate::api::schema::WorkspaceInfo {
+        let parents = crate::workspace::resolve_worktree_parents(&self.state.workspaces);
+        self.workspace_info_with_parents(index, &parents)
+    }
+
+    /// `parents` comes from one `resolve_worktree_parents` call per snapshot.
+    pub(super) fn workspace_info_with_parents(
+        &self,
+        index: usize,
+        parents: &[Option<usize>],
+    ) -> crate::api::schema::WorkspaceInfo {
         let ws = &self.state.workspaces[index];
         let (agg_state, seen) = ws.aggregate_state(&self.state.terminals);
         crate::api::schema::WorkspaceInfo {
@@ -409,6 +419,11 @@ impl App {
                     checkout_path: space.checkout_path.display().to_string(),
                     is_linked_worktree: space.is_linked_worktree,
                 }),
+            worktree_parent_id: parents
+                .get(index)
+                .copied()
+                .flatten()
+                .map(|parent| self.public_workspace_id(parent)),
         }
     }
 }

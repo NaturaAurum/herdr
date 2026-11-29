@@ -3347,6 +3347,7 @@ async fn worktree_discovery_does_not_block_client_typing() {
         repo_name: "blocked-git".into(),
         repo_root: repo.clone(),
         is_linked_worktree: false,
+        worktree_parent_branch: None,
     });
     let workspace_id = workspace.id.clone();
     server.app.state.workspaces = vec![workspace];

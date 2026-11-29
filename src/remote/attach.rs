@@ -1500,6 +1500,16 @@ pub(super) fn prepare_remote_herdr(
     )
 }
 
+fn remote_install_disabled(ssh: &RemoteSsh) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+            "no compatible Herdr found on {}; herdrd never installs or updates the official binary on a remote host",
+            ssh.target()
+        ),
+    )
+}
+
 fn prepare_discovered_remote_herdr(
     ssh: &RemoteSsh,
     remote_herdr: RemoteHerdr,
@@ -1539,6 +1549,10 @@ fn prepare_discovered_remote_herdr(
                 stop_after_install_approved: false,
             });
         }
+    }
+
+    if !crate::isolation::OFFICIAL_UPDATES_ENABLED {
+        return Err(remote_install_disabled(ssh));
     }
 
     let mut stop_after_install_approved = false;
@@ -1624,6 +1638,10 @@ fn prepare_windows_remote_herdr(
                 });
             }
         }
+    }
+
+    if !crate::isolation::OFFICIAL_UPDATES_ENABLED {
+        return Err(remote_install_disabled(ssh));
     }
 
     let stop_after_install_approved = if let Some(candidate) = candidates.first() {

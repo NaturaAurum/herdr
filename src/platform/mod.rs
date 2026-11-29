@@ -6,6 +6,14 @@
 #[cfg(unix)]
 pub(crate) mod ssh_agent;
 
+#[cfg(target_os = "macos")]
+pub(crate) use macos::offline_sem_command;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn offline_sem_command() -> Result<std::process::Command, &'static str> {
+    Err("No network-isolated sem runner on this platform")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // Native adapters construct only the event classifications their OS can report.
 #[allow(dead_code)]

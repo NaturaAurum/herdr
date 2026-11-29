@@ -190,6 +190,16 @@ impl App {
                 _ => {}
             }
         }
+        // Parent grouping needs current branches even with no visible branch token.
+        if self.state.agent_panel_sort == crate::app::state::AgentPanelSort::Spaces
+            && self.state.workspaces.iter().any(|ws| {
+                ws.cached_git_space
+                    .as_ref()
+                    .is_some_and(|space| space.is_linked_worktree)
+            })
+        {
+            demand.branch = true;
+        }
         demand
     }
 
@@ -350,6 +360,7 @@ mod tests {
                     repo_name: "repo".into(),
                     repo_root: cache_key.clone(),
                     is_linked_worktree: false,
+                    worktree_parent_branch: None,
                 }),
             },
         };
@@ -687,6 +698,28 @@ mod tests {
                 "token: {token:?}"
             );
         }
+    }
+
+    #[test]
+    fn linked_git_worktree_demands_branch_for_spaces_sort_without_tokens() {
+        let mut config = crate::config::Config::default();
+        config.ui.sidebar.spaces.rows = vec![vec![crate::config::SpaceSidebarToken::Workspace]];
+        let mut app = test_app(&config);
+        let mut child = Workspace::test_new("test");
+        child.cached_git_space = Some(crate::workspace::GitSpaceMetadata {
+            key: "repo".into(),
+            checkout_key: "/wt".into(),
+            repo_name: "repo".into(),
+            repo_root: "/wt".into(),
+            is_linked_worktree: true,
+            worktree_parent_branch: None,
+        });
+        app.state.workspaces.push(child);
+        app.state.agent_panel_sort = crate::app::state::AgentPanelSort::Spaces;
+        assert!(app.git_refresh_demand().branch);
+        assert!(app.git_refresh_deadline().is_some());
+        app.state.agent_panel_sort = crate::app::state::AgentPanelSort::Priority;
+        assert!(!app.git_refresh_demand().branch);
     }
 
     #[test]

@@ -9,6 +9,7 @@ use super::discovery::{canonicalize_best_effort_path, GitWorktreeInfo};
 pub(super) struct BranchConfig {
     pub(super) remote: String,
     pub(super) merge_ref: String,
+    herdr_parent: String,
     fetch_refspecs: Vec<(String, String)>,
     remote_urls: Vec<(String, String)>,
 }
@@ -72,6 +73,26 @@ pub(super) fn read_config_with_user_paths(
     branch: &str,
     user_config_paths: Vec<PathBuf>,
 ) -> ConfigCtx {
+    let (config, deps) = read_branch_config(info, branch, user_config_paths);
+    (
+        branch.to_string(),
+        (!config.remote.is_empty() && !config.merge_ref.is_empty()).then_some(config),
+        deps,
+    )
+}
+
+/// `branch.<branch>.herdr-parent` from repository-local config only (no user/global files),
+/// honoring includes, includeIf, config.worktree, key/section case, quoting and escapes.
+pub(super) fn read_herdr_parent(info: &GitWorktreeInfo, branch: &str) -> Option<String> {
+    let (config, _) = read_branch_config(info, branch, Vec::new());
+    Some(config.herdr_parent).filter(|parent| !parent.is_empty())
+}
+
+fn read_branch_config(
+    info: &GitWorktreeInfo,
+    branch: &str,
+    user_config_paths: Vec<PathBuf>,
+) -> (BranchConfig, Vec<FileDep>) {
     let mut reader = ConfigReader::default();
     let worktree_config_enabled =
         worktree_config_enabled(&info.git_common_dir.join("config"), info, &mut reader);
@@ -94,6 +115,7 @@ pub(super) fn read_config_with_user_paths(
     let mut config = BranchConfig {
         remote: String::new(),
         merge_ref: String::new(),
+        herdr_parent: String::new(),
         fetch_refspecs: Vec::new(),
         remote_urls,
     };
@@ -121,11 +143,7 @@ pub(super) fn read_config_with_user_paths(
             &mut reader,
         );
     }
-    (
-        branch.to_string(),
-        (!config.remote.is_empty() && !config.merge_ref.is_empty()).then_some(config),
-        reader.deps,
-    )
+    (config, reader.deps)
 }
 
 fn git_user_config_paths() -> Vec<PathBuf> {
@@ -162,6 +180,7 @@ fn worktree_config_enabled(path: &Path, info: &GitWorktreeInfo, reader: &mut Con
                     &BranchConfig {
                         remote: String::new(),
                         merge_ref: String::new(),
+                        herdr_parent: String::new(),
                         fetch_refspecs: Vec::new(),
                         remote_urls: Vec::new(),
                     },
@@ -213,6 +232,7 @@ fn collect_remote_urls(
     let dummy_config = BranchConfig {
         remote: String::new(),
         merge_ref: String::new(),
+        herdr_parent: String::new(),
         fetch_refspecs: Vec::new(),
         remote_urls: remote_urls.clone(),
     };
@@ -285,12 +305,15 @@ fn merge_git_config(
             section = parse_config_section(section_name, branch, info, &path, config);
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        let Some((key, raw_value)) = line.split_once('=') else {
             continue;
         };
         let key = key.trim();
-        let value = normalize_config_value(value);
+        let value = normalize_config_value(raw_value);
         match &section {
+            ConfigSection::Branch if key.eq_ignore_ascii_case("herdr-parent") => {
+                config.herdr_parent = parse_git_config_value(raw_value);
+            }
             ConfigSection::Branch if key.eq_ignore_ascii_case("remote") => config.remote = value,
             ConfigSection::Branch if key.eq_ignore_ascii_case("merge") => config.merge_ref = value,
             ConfigSection::Remote(remote) if key.eq_ignore_ascii_case("fetch") => {
@@ -407,7 +430,7 @@ fn parse_config_section(
     config: &BranchConfig,
 ) -> ConfigSection {
     if let Some(name) = quoted_config_subsection(section, "branch") {
-        return if name == branch {
+        return if unescape_config_subsection(name) == branch {
             ConfigSection::Branch
         } else {
             ConfigSection::Other
@@ -642,6 +665,45 @@ fn resolve_include_path(config_path: &Path, include_path: &str) -> PathBuf {
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(include_path)
+    }
+}
+
+fn unescape_config_subsection(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut chars = name.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => out.extend(chars.next()),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Git value syntax: quotes toggle (and are dropped), backslash escapes (`\"`, `\\`, `\n`, `\t`, `\b`),
+/// unquoted `#`/`;` start a comment, surrounding whitespace is trimmed.
+fn parse_git_config_value(raw: &str) -> String {
+    let mut out = String::new();
+    let mut in_quotes = false;
+    let mut chars = raw.trim().chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('b') => out.push('\u{8}'),
+                Some(other) => out.push(other),
+                None => {}
+            },
+            '"' => in_quotes = !in_quotes,
+            '#' | ';' if !in_quotes => break,
+            _ => out.push(ch),
+        }
+    }
+    if in_quotes {
+        out
+    } else {
+        out.trim_end().to_string()
     }
 }
 

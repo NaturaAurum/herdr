@@ -23,6 +23,86 @@ impl WorkspaceNavigationTarget {
 }
 
 impl ClientShellState {
+    /// Folds the Spaces or Agents node of the highlighted workspace from the keyboard.
+    /// `collapse` forces a state; `None` toggles. Returns whether the workspace has a fold.
+    pub(super) fn fold_navigation_selection(
+        &mut self,
+        agents: bool,
+        collapse: Option<bool>,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        let Some(target) = self.navigate_workspace_id.clone() else {
+            return false;
+        };
+        let key = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == target.endpoint_id)
+            .and_then(|endpoint| endpoint.snapshot.as_deref())
+            .and_then(|snapshot| {
+                if agents {
+                    super::agent_sidebar::agent_fold_key_for(snapshot, &target.workspace_id)
+                } else {
+                    let index = snapshot
+                        .workspaces
+                        .iter()
+                        .position(|workspace| workspace.workspace_id == target.workspace_id)?;
+                    render::sidebar::space_projection(snapshot, &HashSet::new())
+                        .nodes
+                        .swap_remove(index)
+                        .fold_key
+                }
+            });
+        let Some(key) = key else {
+            return false;
+        };
+        let collapsed = self.group_is_collapsed(&target.endpoint_id, &key);
+        if collapse.is_none_or(|collapse| collapse != collapsed) {
+            self.toggle_collapsed_group(&target.endpoint_id, key);
+            if !agents {
+                self.keep_navigation_visible(&target.endpoint_id, &target.workspace_id);
+            }
+            self.persist_chrome_preferences(outcome);
+        }
+        outcome.repaint = true;
+        true
+    }
+
+    /// After folding `workspace_id`, a preview target hidden inside it moves to the folded parent.
+    pub(super) fn keep_navigation_visible(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        workspace_id: &str,
+    ) {
+        let Some(snapshot) = self
+            .endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+            .and_then(|endpoint| endpoint.snapshot.as_deref())
+        else {
+            return;
+        };
+        let empty = HashSet::new();
+        let visible = render::workspace_entries(
+            snapshot,
+            self.collapsed_groups_for_endpoint(endpoint_id)
+                .unwrap_or(&empty),
+        )
+        .into_iter()
+        .any(|entry| {
+            self.navigate_workspace_id.as_ref().is_some_and(|target| {
+                target.matches(endpoint_id, &snapshot.workspaces[entry.index].workspace_id)
+            })
+        });
+        if let Some(target) = self
+            .navigate_workspace_id
+            .as_mut()
+            .filter(|target| &target.endpoint_id == endpoint_id && !visible)
+        {
+            target.workspace_id = workspace_id.to_owned();
+        }
+    }
+
     pub(crate) fn tick_workspace_highlight(&mut self, now: std::time::Instant) -> bool {
         if self
             .pending_workspace_highlight
@@ -116,6 +196,7 @@ impl ClientShellState {
                     .map(|(index, _)| WorkspaceEntry {
                         index,
                         indented: false,
+                        depth: 0,
                         last_child: false,
                     })
                     .collect()

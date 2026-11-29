@@ -9,17 +9,247 @@ use ratatui::{
 };
 
 use super::*;
+use crate::protocol::ClientShellAgent;
+
+const NEST: usize = 2;
+
+/// Fold identity of an Agents panel parent. Spaces folds use their own prefix, so the
+/// same workspace folds independently in each panel.
+pub(super) fn agent_fold_key(workspace_id: &str) -> String {
+    format!("agents:{workspace_id}")
+}
+
+#[derive(Clone)]
+pub(super) struct AgentFold {
+    pub(super) key: String,
+    pub(super) collapsed: bool,
+}
 
 pub(super) struct AgentRow {
     pub(super) pane_id: String,
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
+    /// Levels below an open parent workspace.
+    pub(super) depth: usize,
+    /// Muted, noninteractive header for an agentless parent workspace.
+    pub(super) title: Option<String>,
+    /// Disclosure for a parent whose descendants hold agents.
+    pub(super) fold: Option<AgentFold>,
+}
+
+impl AgentRow {
+    pub(super) fn title(label: &str, depth: usize, fold: AgentFold) -> Self {
+        Self {
+            pane_id: String::new(),
+            status: crate::api::schema::AgentStatus::Unknown,
+            focused: false,
+            rows: Vec::new(),
+            depth,
+            title: Some(label.to_owned()),
+            fold: Some(fold),
+        }
+    }
+}
+
+pub(super) struct AgentHeading<'a> {
+    pub(super) label: &'a str,
+    pub(super) depth: usize,
+    pub(super) fold: AgentFold,
+}
+
+pub(super) struct GroupedAgent<'a> {
+    pub(super) agent: &'a ClientShellAgent,
+    pub(super) depth: usize,
+    /// Set on the first agent of a workspace that has descendants with agents.
+    pub(super) fold: Option<AgentFold>,
+}
+
+pub(super) enum GroupedRow<'a> {
+    /// Agentless parent workspace, kept even when folded so it can be reopened.
+    Heading(AgentHeading<'a>),
+    Agent(GroupedAgent<'a>),
+}
+
+/// Spaces order with linked worktree workspaces under their open parent.
+/// `None` when no workspace has an open parent, so callers keep the flat order.
+pub(super) fn grouped_rows<'a>(
+    snapshot: &'a ClientShellSnapshot,
+    collapsed: Option<&HashSet<String>>,
+) -> Option<Vec<GroupedRow<'a>>> {
+    let index = snapshot
+        .workspaces
+        .iter()
+        .enumerate()
+        .map(|(index, workspace)| (workspace.workspace_id.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let parents = snapshot
+        .workspaces
+        .iter()
+        .enumerate()
+        .map(|(child, workspace)| {
+            workspace
+                .worktree_parent_id()
+                .and_then(|id| index.get(id).copied())
+                .filter(|parent| *parent != child)
+        })
+        .collect::<Vec<_>>();
+    if parents.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut children = vec![Vec::new(); parents.len()];
+    for (child, parent) in parents.iter().enumerate() {
+        if let Some(parent) = parent {
+            children[*parent].push(child);
+        }
+    }
+    let mut by_workspace = HashMap::<&str, Vec<&ClientShellAgent>>::new();
+    for agent in &snapshot.agents {
+        by_workspace
+            .entry(agent.workspace_id.as_str())
+            .or_default()
+            .push(agent);
+    }
+
+    struct Walk<'a, 'b> {
+        snapshot: &'a ClientShellSnapshot,
+        children: &'b [Vec<usize>],
+        by_workspace: &'b HashMap<&'a str, Vec<&'a ClientShellAgent>>,
+        collapsed: Option<&'b HashSet<String>>,
+        seen: Vec<bool>,
+        out: Vec<GroupedRow<'a>>,
+    }
+    impl<'a> Walk<'a, '_> {
+        /// Descendants of `workspace`, nearest first; cycle safe.
+        fn below(&self, workspace: usize) -> Vec<usize> {
+            let mut seen = vec![false; self.children.len()];
+            seen[workspace] = true;
+            let mut out = Vec::new();
+            let mut queue = std::collections::VecDeque::from([workspace]);
+            while let Some(next) = queue.pop_front() {
+                for child in &self.children[next] {
+                    if !std::mem::replace(&mut seen[*child], true) {
+                        out.push(*child);
+                        queue.push_back(*child);
+                    }
+                }
+            }
+            out
+        }
+
+        fn agents_of(&self, workspace: usize) -> Option<&Vec<&'a ClientShellAgent>> {
+            self.by_workspace
+                .get(self.snapshot.workspaces[workspace].workspace_id.as_str())
+        }
+
+        fn visit(&mut self, workspace: usize, depth: usize) {
+            if std::mem::replace(&mut self.seen[workspace], true) {
+                return;
+            }
+            let snapshot = self.snapshot;
+            let item = &snapshot.workspaces[workspace];
+            let below = self.below(workspace);
+            let foldable = below
+                .iter()
+                .any(|descendant| self.agents_of(*descendant).is_some());
+            let fold = foldable.then(|| {
+                let key = agent_fold_key(&item.workspace_id);
+                AgentFold {
+                    collapsed: self.collapsed.is_some_and(|groups| groups.contains(&key)),
+                    key,
+                }
+            });
+            match (self.agents_of(workspace).cloned(), fold.clone()) {
+                (Some(agents), fold) => {
+                    for (position, agent) in agents.into_iter().enumerate() {
+                        self.out.push(GroupedRow::Agent(GroupedAgent {
+                            agent,
+                            depth,
+                            fold: if position == 0 { fold.clone() } else { None },
+                        }));
+                    }
+                }
+                (None, Some(fold)) => self.out.push(GroupedRow::Heading(AgentHeading {
+                    label: &item.label,
+                    depth,
+                    fold,
+                })),
+                (None, None) => {}
+            }
+            if fold.is_some_and(|fold| fold.collapsed) {
+                // The focused agent stays reachable under its folded ancestor.
+                let focused = below.iter().find_map(|descendant| {
+                    self.agents_of(*descendant)?
+                        .iter()
+                        .copied()
+                        .find(|agent| agent.focused)
+                });
+                if let Some(agent) = focused {
+                    self.out.push(GroupedRow::Agent(GroupedAgent {
+                        agent,
+                        depth: depth + 1,
+                        fold: None,
+                    }));
+                }
+                for descendant in below {
+                    self.seen[descendant] = true;
+                }
+                return;
+            }
+            let children = self.children;
+            for child in &children[workspace] {
+                self.visit(*child, depth + 1);
+            }
+        }
+    }
+
+    let mut walk = Walk {
+        snapshot,
+        children: &children,
+        by_workspace: &by_workspace,
+        collapsed,
+        seen: vec![false; parents.len()],
+        out: Vec::with_capacity(snapshot.agents.len()),
+    };
+    // Roots first; leftovers are cycle members, rooted at their first workspace.
+    for root in (0..parents.len())
+        .filter(|root| parents[*root].is_none())
+        .chain(0..parents.len())
+    {
+        walk.visit(root, 0);
+    }
+    // Agents of workspaces missing from the snapshot keep their flat position at the end.
+    for agent in &snapshot.agents {
+        if !index.contains_key(agent.workspace_id.as_str()) {
+            walk.out.push(GroupedRow::Agent(GroupedAgent {
+                agent,
+                depth: 0,
+                fold: None,
+            }));
+        }
+    }
+    Some(walk.out)
+}
+
+/// Agents fold key of `workspace_id`, when it is a parent with agent descendants.
+pub(super) fn agent_fold_key_for(
+    snapshot: &ClientShellSnapshot,
+    workspace_id: &str,
+) -> Option<String> {
+    let key = agent_fold_key(workspace_id);
+    grouped_rows(snapshot, None)?.into_iter().find_map(|row| {
+        let fold = match row {
+            GroupedRow::Heading(heading) => Some(heading.fold),
+            GroupedRow::Agent(item) => item.fold,
+        }?;
+        (fold.key == key).then_some(key.clone())
+    })
 }
 
 pub(super) fn ordered_agent_pane_ids(
     snapshot: &ClientShellSnapshot,
     sort: crate::config::AgentPanelSortConfig,
+    collapsed: Option<&HashSet<String>>,
 ) -> Vec<String> {
     if snapshot.agent_view_label.is_some() {
         return snapshot
@@ -33,6 +263,17 @@ pub(super) fn ordered_agent_pane_ids(
             })
             .cloned()
             .collect();
+    }
+    if sort == crate::config::AgentPanelSortConfig::Spaces {
+        if let Some(grouped) = grouped_rows(snapshot, collapsed) {
+            return grouped
+                .into_iter()
+                .filter_map(|item| match item {
+                    GroupedRow::Agent(item) => Some(item.agent.pane_id.clone()),
+                    GroupedRow::Heading(_) => None,
+                })
+                .collect();
+        }
     }
     let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
     if sort == crate::config::AgentPanelSortConfig::Priority {
@@ -54,6 +295,7 @@ pub(super) fn render_agent_panel(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    collapsed: &HashSet<String>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -67,7 +309,7 @@ pub(super) fn render_agent_panel(
         return;
     }
 
-    let rows = agent_rows(snapshot, config, None);
+    let rows = agent_rows(snapshot, config, None, Some(collapsed));
     render_agent_list(
         buffer,
         area,
@@ -81,8 +323,15 @@ pub(super) fn render_agent_panel(
         hits,
         |row| row.rows.len(),
         |buffer, rect, row, hits| {
-            hits.agents.push((rect, row.pane_id.clone()));
-            render_agent_row(buffer, rect, row, config);
+            if row.title.is_none() {
+                hits.agents.push((rect, row.pane_id.clone()));
+            }
+            if let (Some(toggle), Some(fold)) =
+                (render_agent_row(buffer, rect, row, config), &row.fold)
+            {
+                hits.agent_folds
+                    .push((toggle, ClientEndpointId::Local, fold.key.clone()));
+            }
         },
     );
 }
@@ -238,23 +487,50 @@ pub(super) fn agent_rows(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     machine: Option<&str>,
+    collapsed: Option<&HashSet<String>>,
 ) -> Vec<AgentRow> {
-    ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
+    if snapshot.agent_view_label.is_none()
+        && config.agent_panel_sort == crate::config::AgentPanelSortConfig::Spaces
+    {
+        if let Some(grouped) = grouped_rows(snapshot, collapsed) {
+            let mut rows = Vec::with_capacity(grouped.len());
+            for item in grouped {
+                match item {
+                    GroupedRow::Heading(heading) => {
+                        rows.push(AgentRow::title(heading.label, heading.depth, heading.fold));
+                    }
+                    GroupedRow::Agent(item) => {
+                        if let Some(row) = agent_row(snapshot, item.agent, config, machine) {
+                            rows.push(AgentRow {
+                                depth: item.depth,
+                                fold: item.fold,
+                                ..row
+                            });
+                        }
+                    }
+                }
+            }
+            return rows;
+        }
+    }
+    ordered_agent_pane_ids(snapshot, config.agent_panel_sort, collapsed)
         .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine))
+        .filter_map(|pane_id| {
+            let agent = snapshot
+                .agents
+                .iter()
+                .find(|agent| agent.pane_id == pane_id)?;
+            agent_row(snapshot, agent, config, machine)
+        })
         .collect()
 }
 
 pub(super) fn agent_row(
     snapshot: &ClientShellSnapshot,
-    pane_id: &str,
+    agent: &ClientShellAgent,
     config: &ClientShellConfig,
     machine: Option<&str>,
 ) -> Option<AgentRow> {
-    let agent = snapshot
-        .agents
-        .iter()
-        .find(|agent| agent.pane_id == pane_id)?;
     let workspace = snapshot
         .workspaces
         .iter()
@@ -315,16 +591,67 @@ pub(super) fn agent_row(
         status: agent.agent_status,
         focused: agent.focused,
         rows,
+        depth: 0,
+        title: None,
+        fold: None,
     })
 }
 
+/// Draws a row and, for a foldable parent, its disclosure; returns that click target.
 pub(super) fn render_agent_row(
+    buffer: &mut Buffer,
+    rect: Rect,
+    row: &AgentRow,
+    config: &ClientShellConfig,
+) -> Option<Rect> {
+    let Some(fold) = &row.fold else {
+        render_agent_row_body(buffer, rect, row, config);
+        return None;
+    };
+    let text = Rect::new(rect.x, rect.y, rect.width.saturating_sub(1), rect.height);
+    render_agent_row_body(buffer, text, row, config);
+    let toggle = Rect::new(
+        rect.right().saturating_sub(1),
+        rect.y,
+        u16::from(rect.width > 0),
+        u16::from(rect.height > 0),
+    );
+    let mut style = Style::default().fg(config.palette.accent);
+    if row.focused && row.title.is_none() {
+        style = style.bg(config.palette.active_row_bg);
+    }
+    put_text(
+        buffer,
+        toggle.x,
+        toggle.y,
+        toggle.width,
+        if fold.collapsed { "▸" } else { "▾" },
+        style,
+    );
+    Some(toggle)
+}
+
+fn render_agent_row_body(
     buffer: &mut Buffer,
     rect: Rect,
     row: &AgentRow,
     config: &ClientShellConfig,
 ) {
     let palette = &config.palette;
+    if let Some(title) = &row.title {
+        put_text(
+            buffer,
+            rect.x,
+            rect.y,
+            rect.width,
+            &format!(" {}{title}", " ".repeat(row.depth * NEST)),
+            Style::default()
+                .fg(palette.overlay0)
+                .add_modifier(Modifier::DIM),
+        );
+        return;
+    }
+    let nest = row.depth * NEST;
     let row_style = if row.focused {
         Style::default().bg(palette.active_row_bg)
     } else {
@@ -354,7 +681,7 @@ pub(super) fn render_agent_row(
         row.rows.clone()
     };
     for (index, tokens) in rows.iter().take(rect.height as usize).enumerate() {
-        let indent = if index == 0 { 1 } else { 3 };
+        let indent = nest + if index == 0 { 1 } else { 3 };
         let mut spans = vec![ratatui::text::Span::raw(" ".repeat(indent))];
         spans.extend(crate::ui::resolved_token_spans(
             tokens,

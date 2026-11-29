@@ -29,6 +29,7 @@ mod frame_output_tests;
 mod handshake;
 mod image_files;
 mod input;
+pub(crate) mod inspectors;
 mod loop_config;
 mod notifications;
 mod shell;
@@ -531,6 +532,9 @@ async fn run_client_loop(
 
     // Channel for events from the resize and server reader threads.
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<ClientLoopEvent>(256);
+    if let Some(shell) = state.shell.as_mut() {
+        shell.set_inspector_events(event_tx.clone());
+    }
     let (supervisor_tx, mut supervisor_rx) =
         tokio::sync::mpsc::channel::<endpoint::EndpointSupervisorEvent>(64);
     // Keep Windows console draining independent of server-frame backpressure.
@@ -1271,6 +1275,34 @@ async fn run_client_loop(
                     )? {
                         return Ok(());
                     }
+                }
+            }
+            ClientLoopEvent::Inspector(result) => {
+                let (outcome, frame) = {
+                    let Some(shell) = state.shell.as_mut() else {
+                        continue;
+                    };
+                    let outcome = shell::ClientShellInput {
+                        repaint: shell.receive_inspector_result(result),
+                        ..Default::default()
+                    };
+                    let frame = outcome
+                        .repaint
+                        .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
+                        .flatten();
+                    (outcome, frame)
+                };
+                if finish_client_shell_input(
+                    &mut state,
+                    outcome,
+                    frame,
+                    &mut write_stream,
+                    &mut pending_activation,
+                    &mut endpoint_commands,
+                    &mut prefix_input_source,
+                    &mut scheduled_activation,
+                )? {
+                    return Ok(());
                 }
             }
             ClientLoopEvent::TerminalUnavailable(err) => {
@@ -2349,7 +2381,8 @@ async fn run_client_loop(
                         outcome.repaint |= notification_repaint
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
-                            | shell.tick_endpoint_error(now);
+                            | shell.tick_endpoint_error(now)
+                            | shell.tick_inspector(now);
                         let frame = outcome
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))

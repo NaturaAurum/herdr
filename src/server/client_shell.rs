@@ -94,6 +94,7 @@ pub(super) fn snapshot_with_completions(
                         label: worktree.repo_name,
                         is_linked_worktree: worktree.is_linked_worktree,
                     }),
+                worktree_parent_id: workspace.worktree_parent_id,
                 agent_status: workspace.agent_status,
             }
         })

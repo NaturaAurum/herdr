@@ -84,7 +84,8 @@ fn shell_and_registry() -> TestFixture {
 
 fn shell_and_registry_with_source_failure(source_fail_after_write: bool) -> TestFixture {
     let mut shell = crate::client::ClientShellState::new(
-        crate::client::ClientShellConfig::from_config(&crate::config::Config::default()),
+        crate::client::ClientShellConfig::from_config(&crate::config::Config::default())
+            .without_inspector_chrome(),
     );
     let profile = super::super::SavedSshEndpoint {
         id: super::super::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
@@ -148,6 +149,7 @@ fn workspace_focus_success(id: &str, workspace_id: &str) -> Vec<u8> {
                 agent_status: crate::api::schema::AgentStatus::Unknown,
                 tokens: Default::default(),
                 worktree: None,
+                worktree_parent_id: None,
             },
         },
     })

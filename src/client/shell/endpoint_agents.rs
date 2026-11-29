@@ -1,3 +1,4 @@
+use super::aggregate_navigation::{AgentFolds, AggregateItem};
 use super::render::put_text;
 use super::*;
 
@@ -7,10 +8,16 @@ pub(super) fn render_collapsed(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    folds: AgentFolds<'_>,
     hits: &mut ShellHitMap,
 ) {
-    let rows = agent_rows(endpoints, active_endpoint_id, config);
-    for (index, row) in rows.into_iter().take(area.height as usize).enumerate() {
+    let rows = agent_rows(endpoints, active_endpoint_id, config, folds);
+    for (index, row) in rows
+        .into_iter()
+        .filter(|row| row.agent.title.is_none())
+        .take(area.height as usize)
+        .enumerate()
+    {
         let rect = Rect::new(area.x, area.y + index as u16, area.width, 1);
         if row.agent.focused {
             buffer.set_style(rect, Style::default().bg(config.palette.active_row_bg));
@@ -49,6 +56,7 @@ pub(super) fn render_expanded(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    folds: AgentFolds<'_>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -61,7 +69,7 @@ pub(super) fn render_expanded(
     ) {
         return;
     }
-    let rows = agent_rows(endpoints, active_endpoint_id, config);
+    let rows = agent_rows(endpoints, active_endpoint_id, config, folds);
     super::agent_sidebar::render_agent_list(
         buffer,
         area,
@@ -72,7 +80,8 @@ pub(super) fn render_expanded(
         hits,
         |row| row.agent.rows.len(),
         |buffer, rect, row, hits| {
-            super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
+            let toggle = super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
+            let interactive = row.agent.title.is_none();
             if row.stale {
                 buffer.set_style(
                     rect,
@@ -81,8 +90,17 @@ pub(super) fn render_expanded(
                         .add_modifier(Modifier::DIM),
                 );
             }
-            hits.endpoint_agents
-                .push((rect, row.endpoint_id.clone(), row.agent.pane_id.clone()));
+            if let (Some(toggle), Some(fold)) = (toggle, &row.agent.fold) {
+                hits.agent_folds
+                    .push((toggle, row.endpoint_id.clone(), fold.key.clone()));
+            }
+            if interactive {
+                hits.endpoint_agents.push((
+                    rect,
+                    row.endpoint_id.clone(),
+                    row.agent.pane_id.clone(),
+                ));
+            }
         },
     );
 }
@@ -97,7 +115,12 @@ impl ClientShellState {
         if body_height == 0 {
             return;
         }
-        let rows = agent_rows(&self.endpoints, &self.active_endpoint_id, &self.config);
+        let rows = agent_rows(
+            &self.endpoints,
+            &self.active_endpoint_id,
+            &self.config,
+            self.agent_folds(),
+        );
         let Some(target) = rows
             .iter()
             .position(|row| &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id)
@@ -133,45 +156,49 @@ fn agent_rows(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    folds: AgentFolds<'_>,
 ) -> Vec<EndpointAgentRow> {
-    let mut rendered_rows = endpoints
-        .iter()
-        .filter_map(|endpoint| {
-            endpoint.snapshot.as_deref().map(|snapshot| {
-                snapshot
-                    .agents
-                    .iter()
-                    .filter_map(|agent| {
-                        super::agent_sidebar::agent_row(
-                            snapshot,
-                            &agent.pane_id,
-                            config,
-                            Some(&endpoint.label),
-                        )
-                    })
-                    .map(|agent| ((endpoint.endpoint_id.clone(), agent.pane_id.clone()), agent))
-                    .collect::<Vec<_>>()
-            })
-        })
-        .flatten()
-        .collect::<HashMap<_, _>>();
-
-    super::aggregate_navigation::aggregate_agent_rows(
+    let items = super::aggregate_navigation::aggregate_agent_items(
         endpoints,
         active_endpoint_id,
         config.agent_panel_sort,
-    )
-    .into_iter()
-    .filter_map(|row| {
-        let key = (row.endpoint.endpoint_id.clone(), row.agent.pane_id.clone());
-        let mut agent = rendered_rows.remove(&key)?;
+        folds,
+    );
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let row = match item {
+            AggregateItem::Heading { endpoint, heading } => {
+                out.push(EndpointAgentRow {
+                    endpoint_id: endpoint.endpoint_id.clone(),
+                    machine_label: endpoint.label.to_owned(),
+                    stale: endpoint.stale(),
+                    agent: super::agent_sidebar::AgentRow::title(
+                        heading.label,
+                        heading.depth,
+                        heading.fold,
+                    ),
+                });
+                continue;
+            }
+            AggregateItem::Agent(row) => row,
+        };
+        let Some(mut agent) = super::agent_sidebar::agent_row(
+            row.endpoint.snapshot,
+            row.agent,
+            config,
+            Some(row.endpoint.label),
+        ) else {
+            continue;
+        };
         agent.focused &= row.endpoint.endpoint_id == active_endpoint_id;
-        Some(EndpointAgentRow {
+        agent.depth = row.depth;
+        agent.fold = row.fold;
+        out.push(EndpointAgentRow {
             endpoint_id: row.endpoint.endpoint_id.clone(),
             machine_label: row.endpoint.label.to_owned(),
             stale: row.endpoint.stale(),
             agent,
-        })
-    })
-    .collect()
+        });
+    }
+    out
 }

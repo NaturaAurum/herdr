@@ -866,6 +866,25 @@
       "title": "UI and sidebar",
       "keys": [
         {
+          "key": "ui.inspector_footer",
+          "type": "boolean",
+          "default": "true",
+          "description": "Show the herdrd footer on desktop terminals."
+        },
+        {
+          "key": "ui.inspector_width",
+          "type": "integer",
+          "default": "60",
+          "description": "Default right panel width in columns. Drag the divider to save a different width."
+        },
+        {
+          "key": "ui.inspector_sections",
+          "type": "array of strings",
+          "default": "[\"gh\", \"diff\", \"usage\"]",
+          "values": ["gh", "diff", "usage"],
+          "description": "Select and order the native inspector tabs and footer controls. Omit usage to stop reading account reports."
+        },
+        {
           "key": "ui.sidebar_width",
           "type": "integer",
           "default": "26",

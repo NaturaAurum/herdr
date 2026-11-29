@@ -89,6 +89,8 @@ impl ClientShellState {
                 .then_some(self.config.agent_panel_sort),
             collapsed_groups,
             remote_collapsed_groups,
+            inspector_open: self.inspector.open_manual.then_some(self.inspector.open),
+            inspector_width: self.inspector.width_manual.then_some(self.inspector.width),
         };
         if let Err(error) = preferences::store(path, preferences) {
             self.set_endpoint_error(error);
@@ -106,6 +108,7 @@ impl ClientShellState {
                     &loaded.invalid_sections,
                 );
                 self.refresh_host_palette();
+                self.inspector.apply_layout(self.config.inspector.clone());
                 if !self.sidebar_width_manual {
                     self.sidebar_width = self.config.sidebar_width;
                 }
@@ -182,11 +185,19 @@ impl ClientShellConfig {
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
+            inspector: inspector::InspectorLayoutConfig::from_config(config),
         }
     }
 
     pub(crate) fn with_startup_config_diagnostic(mut self, diagnostic: Option<String>) -> Self {
         self.startup_config_diagnostic = diagnostic;
+        self
+    }
+
+    /// Fixture for tests that deliberately exercise the geometry without the footer.
+    #[cfg(test)]
+    pub(crate) fn without_inspector_chrome(mut self) -> Self {
+        self.inspector.footer = false;
         self
     }
 
@@ -369,6 +380,7 @@ impl ClientShellConfig {
                 self.sidebar_max_width = ui.sidebar_max_width;
                 self.sidebar_collapsed_mode = ui.sidebar_collapsed_mode;
                 self.mobile_width_threshold = ui.mobile_width_threshold;
+                self.inspector = inspector::InspectorLayoutConfig::from_config(config);
                 self.tab_bar_position = ui.tab_bar_position;
                 self.hide_tab_bar_when_single_tab = ui.hide_tab_bar_when_single_tab;
                 self.spaces = ui.sidebar.spaces.clone();
@@ -412,6 +424,7 @@ impl ClientShellConfig {
         sidebar_collapsed: bool,
         tab_count: usize,
         sidebar_width: u16,
+        inspector_width: u16,
     ) -> ClientShellLayout {
         if cols <= self.mobile_width_threshold {
             let header_height = rows.min(2);
@@ -420,9 +433,13 @@ impl ClientShellConfig {
                 tab_bar: Rect::default(),
                 mobile_header: Rect::new(0, 0, cols, header_height),
                 pane_surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
+                inspector: Rect::default(),
+                footer: Rect::default(),
             };
         }
 
+        let footer_height = self.inspector.footer_height(rows);
+        let body_rows = rows - footer_height;
         let sidebar_width = if sidebar_collapsed {
             match self.sidebar_collapsed_mode {
                 SidebarCollapsedModeConfig::Compact => 4,
@@ -437,8 +454,16 @@ impl ClientShellConfig {
             sidebar_width.clamp(min, max)
         }
         .min(cols.saturating_sub(1));
-        let main = Rect::new(sidebar_width, 0, cols.saturating_sub(sidebar_width), rows);
-        let show_tab_bar = rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
+        let inspector_width = self
+            .inspector
+            .fit_width(inspector_width, cols.saturating_sub(sidebar_width));
+        let main = Rect::new(
+            sidebar_width,
+            0,
+            cols.saturating_sub(sidebar_width + inspector_width),
+            body_rows,
+        );
+        let show_tab_bar = body_rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
         let tab_height = u16::from(show_tab_bar);
         let (tab_bar, pane_surface) = match self.tab_bar_position {
             TabBarPositionConfig::Top => (
@@ -447,25 +472,27 @@ impl ClientShellConfig {
                     main.x,
                     tab_height,
                     main.width,
-                    rows.saturating_sub(tab_height),
+                    body_rows.saturating_sub(tab_height),
                 ),
             ),
             TabBarPositionConfig::Bottom => (
                 Rect::new(
                     main.x,
-                    rows.saturating_sub(tab_height),
+                    body_rows.saturating_sub(tab_height),
                     main.width,
                     tab_height,
                 ),
-                Rect::new(main.x, 0, main.width, rows.saturating_sub(tab_height)),
+                Rect::new(main.x, 0, main.width, body_rows.saturating_sub(tab_height)),
             ),
         };
 
         ClientShellLayout {
-            sidebar: Rect::new(0, 0, sidebar_width, rows),
+            sidebar: Rect::new(0, 0, sidebar_width, body_rows),
             tab_bar,
             mobile_header: Rect::default(),
             pane_surface,
+            inspector: Rect::new(cols - inspector_width, 0, inspector_width, body_rows),
+            footer: Rect::new(0, body_rows, cols, footer_height),
         }
     }
 
@@ -482,8 +509,22 @@ impl ClientShellConfig {
             .sidebar_width
             .unwrap_or(self.sidebar_width)
             .clamp(min_width, max_width);
+        let inspector_width = if self.preferences.inspector_open.unwrap_or(false) {
+            self.preferences
+                .inspector_width
+                .unwrap_or(self.inspector.default_width)
+        } else {
+            0
+        };
         let surface = self
-            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width)
+            .layout(
+                cols,
+                rows,
+                sidebar_collapsed,
+                0,
+                sidebar_width,
+                inspector_width,
+            )
             .pane_surface;
         ClientSurfaceSize {
             cols: surface.width.max(1),
@@ -500,7 +541,8 @@ mod tests {
 
     #[test]
     fn live_reload_applies_client_owned_sections() {
-        let mut shell = ClientShellConfig::from_config(&Config::default());
+        let mut shell =
+            ClientShellConfig::from_config(&Config::default()).without_inspector_chrome();
         let mut next = Config::default();
         next.ui.sidebar_width = 31;
         next.ui.tab_bar_position = TabBarPositionConfig::Bottom;
@@ -559,8 +601,9 @@ mod tests {
             },
         )
         .expect("persist endpoint chrome");
-        let config =
-            ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+        let config = ClientShellConfig::from_config(&Config::default())
+            .without_inspector_chrome()
+            .with_preferences_path(path.clone());
         let initial = config.initial_surface_size(100, 30);
         let state = ClientShellState::new(config);
         assert_eq!(initial, state.surface_size(100, 30));

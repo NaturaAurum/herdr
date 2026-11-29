@@ -3,8 +3,8 @@ use super::harness::*;
 #[test]
 fn cli_rejects_protocol_mismatch_before_agent_wait_request() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    fs::create_dir_all(base.join("herdrd")).unwrap();
+    let socket_path = base.join("herdrd").join("herdr.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {

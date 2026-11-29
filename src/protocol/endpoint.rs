@@ -8,6 +8,8 @@
 //! new enum values need an `Unknown` fallback. Unknown named controls are
 //! optional and ignored unless negotiated as part of the core.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{ClientShellSnapshot, ClientSurfaceSize, ServerMessage};
@@ -106,11 +108,47 @@ pub struct EndpointServerWelcome {
     pub error: Option<EndpointHandshakeError>,
 }
 
+#[derive(Serialize)]
+struct SnapshotEnvelopeRef<'a> {
+    #[serde(flatten)]
+    snapshot: &'a ClientShellSnapshot,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    worktree_parents: BTreeMap<&'a str, &'a str>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotEnvelope {
+    #[serde(flatten)]
+    snapshot: ClientShellSnapshot,
+    #[serde(default)]
+    worktree_parents: BTreeMap<String, String>,
+}
+
+/// Parent links ride beside the frozen snapshot shape as an optional JSON-only map.
 pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<ServerMessage> {
+    let envelope = SnapshotEnvelopeRef {
+        snapshot,
+        worktree_parents: snapshot
+            .workspaces
+            .iter()
+            .filter_map(|ws| Some((ws.workspace_id.as_str(), ws.worktree_parent_id()?)))
+            .collect(),
+    };
     Ok(ServerMessage::EndpointControl {
         kind: ENDPOINT_SNAPSHOT_KIND.into(),
-        data: serde_json::to_string(snapshot)?,
+        data: serde_json::to_string(&envelope)?,
     })
+}
+
+pub fn decode_snapshot(data: &str) -> serde_json::Result<ClientShellSnapshot> {
+    let SnapshotEnvelope {
+        mut snapshot,
+        mut worktree_parents,
+    } = serde_json::from_str(data)?;
+    for workspace in &mut snapshot.workspaces {
+        workspace.worktree_parent_id = worktree_parents.remove(&workspace.workspace_id);
+    }
+    Ok(snapshot)
 }
 
 pub fn agent_completions_message(
@@ -304,6 +342,38 @@ mod tests {
         assert_eq!(kind, ENDPOINT_SNAPSHOT_KIND);
         let decoded: ClientShellSnapshot = serde_json::from_str(&data).unwrap();
         assert_eq!(decoded, snapshot);
+    }
+
+    #[test]
+    fn snapshot_parent_links_use_json_envelope_only() {
+        let mut snapshot = snapshot();
+        let workspace = |id: &str, parent: Option<&str>| crate::protocol::ClientShellWorkspace {
+            workspace_id: id.into(),
+            active_tab_id: String::new(),
+            new_workspace_cwd: String::new(),
+            number: 1,
+            label: id.into(),
+            custom_label: false,
+            branch: None,
+            git_ahead_behind: None,
+            tokens: Vec::new(),
+            worktree: None,
+            worktree_parent_id: parent.map(str::to_owned),
+            focused: false,
+            agent_status: crate::api::schema::AgentStatus::Idle,
+        };
+        snapshot.workspaces = vec![workspace("w1", None), workspace("w2", Some("w1"))];
+        let ServerMessage::EndpointControl { data, .. } = snapshot_message(&snapshot).unwrap()
+        else {
+            unreachable!()
+        };
+        let json: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(json["worktree_parents"], serde_json::json!({"w2": "w1"}));
+        assert!(json["workspaces"][1].get("worktree_parent_id").is_none());
+        assert_eq!(decode_snapshot(&data).unwrap(), snapshot);
+        // Plain (legacy) decode ignores the envelope and the bincode shape has no extra field.
+        let legacy: ClientShellSnapshot = serde_json::from_str(&data).unwrap();
+        assert_eq!(legacy.workspaces[1].worktree_parent_id, None);
     }
 
     #[test]

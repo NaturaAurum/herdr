@@ -28,6 +28,7 @@ mod handoff_runtime;
 mod input;
 mod integration;
 mod ipc;
+mod isolation;
 mod kitty_graphics;
 mod layout;
 mod logging;
@@ -65,7 +66,7 @@ mod workspace;
 mod worktree;
 
 const DEFAULT_CONFIG: &str = r##"# herdr configuration
-# Place this file at ~/.config/herdr/config.toml
+# Place this file at ~/.config/herdrd/config.toml
 
 # Show first-run notification setup on startup.
 # Missing also shows onboarding; set false after you've chosen.
@@ -232,7 +233,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # headless_rows = 40
 
 # [worktrees]
-# directory = "~/.herdr/worktrees"
+# directory = "~/.herdrd/worktrees"
 
 [ui]
 # Sidebar width (auto-scaled based on workspace names, this sets the default)
@@ -253,6 +254,15 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Terminal width at or below which Herdr uses the mobile single-column layout.
 # Increase this for foldables, tablets, or wide phone terminals.
 # mobile_width_threshold = 64
+
+# Bottom footer with GH, Diff and Usage entries plus account chips, and its right-side panel.
+# inspector_footer = true
+
+# Right-side panel width in columns. A width set by dragging the panel divider takes priority.
+# inspector_width = 60
+
+# Panel sections in footer, tab and keyboard order. Remove a name to hide that section.
+# inspector_sections = ["gh", "diff", "usage"]
 
 # Capture mouse input for Herdr's mouse UI.
 # Set false to let the terminal handle normal clicks, such as Cmd-clicking URLs.
@@ -513,10 +523,15 @@ fn main() -> io::Result<()> {
         Ok(args) => args,
         Err(err) => {
             eprintln!("error: {err}");
-            eprintln!("run 'herdr --help' for usage");
+            eprintln!("run 'herdrd --help' for usage");
             std::process::exit(2);
         }
     };
+    if let Err(err) = isolation::verify_environment() {
+        eprintln!("herdrd: refusing to start: {err}");
+        eprintln!("herdrd only uses sockets and config files inside its own config root; unset the override or move it there");
+        std::process::exit(1);
+    }
     #[cfg(windows)]
     if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
         return result;
@@ -528,15 +543,19 @@ fn main() -> io::Result<()> {
         Ok(args) => args,
         Err(err) => {
             eprintln!("error: {err}");
-            eprintln!("run 'herdr --help' for usage");
+            eprintln!("run 'herdrd --help' for usage");
             std::process::exit(2);
         }
     };
+    if let Err(err) = isolation::verify_active_sockets() {
+        eprintln!("herdrd: refusing to start: {err}");
+        std::process::exit(1);
+    }
     let (args, remote_launch) = match remote::extract_remote_args(&args) {
         Ok(parsed) => parsed,
         Err(err) => {
             eprintln!("error: {err}");
-            eprintln!("run 'herdr --help' for usage");
+            eprintln!("run 'herdrd --help' for usage");
             std::process::exit(2);
         }
     };
@@ -551,7 +570,7 @@ fn main() -> io::Result<()> {
         })
     {
         eprintln!("error: --remote can only be used with the default launch command");
-        eprintln!("run 'herdr --help' for usage");
+        eprintln!("run 'herdrd --help' for usage");
         std::process::exit(2);
     }
 
@@ -586,7 +605,7 @@ fn main() -> io::Result<()> {
             }
             Err(err) => {
                 eprintln!("{err}");
-                eprintln!("usage: herdr update [--handoff]");
+                eprintln!("usage: herdrd update [--handoff]");
                 std::process::exit(2);
             }
         };
@@ -605,93 +624,97 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
         platform::begin_cli_output();
-        println!("herdr — terminal workspace manager for AI coding agents");
+        println!("herdrd — terminal workspace manager for AI coding agents");
         println!();
-        println!("Usage: herdr [options]");
-        println!("       herdr --session <name> [options]");
-        println!("       herdr --machine <label-or-id> <command>");
-        println!("       herdr --remote <ssh-target> [--session <name>]");
-        println!("       herdr session attach <name>");
-        println!("       herdr completion zsh");
-        println!("       herdr update [--handoff]");
-        println!("       herdr channel set <stable|preview>");
-        println!("       herdr machine <subcommand> ...");
-        println!("       herdr server stop");
-        println!("       herdr server reload-config");
-        println!("       herdr api <subcommand> ...");
-        println!("       herdr completion <shell>");
-        println!("       herdr config <subcommand> ...");
-        println!("       herdr channel <subcommand> ...");
-        println!("       herdr workspace <subcommand> ...");
-        println!("       herdr worktree <subcommand> ...");
-        println!("       herdr tab <subcommand> ...");
-        println!("       herdr notification <subcommand> ...");
-        println!("       herdr agent <subcommand> ...");
-        println!("       herdr pane <subcommand> ...");
-        println!("       herdr session <subcommand> ...");
-        println!("       herdr integration <subcommand> ...");
+        println!("Usage: herdrd [options]");
+        println!("       herdrd --session <name> [options]");
+        println!("       herdrd --machine <label-or-id> <command>");
+        println!("       herdrd --remote <ssh-target> [--session <name>]");
+        println!("       herdrd session attach <name>");
+        println!("       herdrd completion zsh");
+        println!("       herdrd update [--handoff]");
+        println!("       herdrd channel set <stable|preview>");
+        println!("       herdrd machine <subcommand> ...");
+        println!("       herdrd server stop");
+        println!("       herdrd server reload-config");
+        println!("       herdrd api <subcommand> ...");
+        println!("       herdrd completion <shell>");
+        println!("       herdrd config <subcommand> ...");
+        println!("       herdrd usage <list|link|refresh|report|remove> ...");
+        println!("       herdrd channel <subcommand> ...");
+        println!("       herdrd workspace <subcommand> ...");
+        println!("       herdrd worktree <subcommand> ...");
+        println!("       herdrd tab <subcommand> ...");
+        println!("       herdrd notification <subcommand> ...");
+        println!("       herdrd agent <subcommand> ...");
+        println!("       herdrd pane <subcommand> ...");
+        println!("       herdrd session <subcommand> ...");
+        println!("       herdrd integration <subcommand> ...");
         println!();
         println!("Common commands:");
         for (command, description) in [
-            ("herdr", "Launch or attach to the persistent session"),
+            ("herdrd", "Launch or attach to the persistent session"),
             (
-                "herdr status [server|client]",
+                "herdrd status [server|client]",
                 "Show local client and running server status",
             ),
-            ("herdr update", "Download and install the latest version"),
-            ("herdr completion zsh", "Generate shell completions for zsh"),
+            ("herdrd update", "Download and install the latest version"),
             (
-                "herdr server stop",
+                "herdrd completion zsh",
+                "Generate shell completions for zsh",
+            ),
+            (
+                "herdrd server stop",
                 "Stop the running server via the API socket",
             ),
             (
-                "herdr channel set <stable|preview>",
+                "herdrd channel set <stable|preview>",
                 "Choose the stable or preview update channel",
             ),
             (
-                "herdr server reload-config",
+                "herdrd server reload-config",
                 "Reload config.toml in the running server",
             ),
             (
-                "herdr config reset-keys",
+                "herdrd config reset-keys",
                 "Back up config.toml and remove custom keybindings",
             ),
             (
-                "herdr channel <subcommand>",
+                "herdrd channel <subcommand>",
                 "Manage the stable or preview update channel",
             ),
-            ("herdr machine <subcommand>", "Manage saved SSH machines"),
+            ("herdrd machine <subcommand>", "Manage saved SSH machines"),
             (
-                "herdr api <subcommand>",
+                "herdrd api <subcommand>",
                 "Inspect socket API metadata and live runtime state",
             ),
             (
-                "herdr workspace <subcommand>",
+                "herdrd workspace <subcommand>",
                 "Workspace helpers over the socket API",
             ),
             (
-                "herdr worktree <subcommand>",
+                "herdrd worktree <subcommand>",
                 "Git worktree helpers over the socket API",
             ),
-            ("herdr tab <subcommand>", "Tab helpers over the socket API"),
+            ("herdrd tab <subcommand>", "Tab helpers over the socket API"),
             (
-                "herdr notification <subcommand>",
+                "herdrd notification <subcommand>",
                 "Notification helpers over the socket API",
             ),
             (
-                "herdr agent <subcommand>",
+                "herdrd agent <subcommand>",
                 "Agent/terminal helpers over the socket API",
             ),
             (
-                "herdr pane <subcommand>",
+                "herdrd pane <subcommand>",
                 "Pane control helpers over the socket API",
             ),
             (
-                "herdr session <subcommand>",
+                "herdrd session <subcommand>",
                 "Manage named persistent sessions",
             ),
             (
-                "herdr integration <subcommand>",
+                "herdrd integration <subcommand>",
                 "Manage built-in agent integrations",
             ),
         ] {
@@ -699,7 +722,7 @@ fn main() -> io::Result<()> {
         }
         println!();
         println!("Advanced commands:");
-        println!("  {:<32} Run as headless server", "herdr server");
+        println!("  {:<32} Run as headless server", "herdrd server");
         println!();
         println!("Options:");
         println!("  --session <name>    Use or create a named persistent session");
@@ -715,7 +738,7 @@ fn main() -> io::Result<()> {
         println!();
         println!("Config: {}", config::config_path().display());
         println!("Logs:   {}", logging::help_log_paths_summary());
-        println!("Env:    HERDR_CONFIG_PATH overrides config file path");
+        println!("Env:    HERDR_CONFIG_PATH overrides the config file path (inside the herdrd config root only)");
         println!("Home:   https://herdr.dev");
         println!();
         println!("{}", cli::AGENT_HELP_FOOTER);
@@ -724,7 +747,7 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         platform::begin_cli_output();
-        println!("herdr {}", crate::build_info::version());
+        println!("herdrd {}", crate::build_info::version());
         return Ok(());
     }
 
@@ -757,7 +780,7 @@ fn main() -> io::Result<()> {
         let arg_name = arg.split_once('=').map(|(name, _)| name).unwrap_or(arg);
         if arg.starts_with('-') && !known_flags.contains(&arg_name) {
             eprintln!("unknown option: {arg}");
-            eprintln!("run 'herdr --help' for usage");
+            eprintln!("run 'herdrd --help' for usage");
             std::process::exit(2);
         }
         if !arg.starts_with('-')
@@ -779,7 +802,7 @@ fn main() -> io::Result<()> {
             .contains(&arg.as_str())
         {
             eprintln!("unknown command: {arg}");
-            eprintln!("run 'herdr --help' for usage");
+            eprintln!("run 'herdrd --help' for usage");
             std::process::exit(2);
         }
     }
@@ -800,7 +823,7 @@ fn main() -> io::Result<()> {
     let saved_federation =
         client::endpoint::EndpointCatalog::load().is_ok_and(|catalog| catalog.has_enabled_ssh());
     if let Err(err) = server::autodetect::auto_detect_launch(saved_federation) {
-        eprintln!("herdr: {err}");
+        eprintln!("herdrd: {err}");
         std::process::exit(1);
     }
     Ok(())

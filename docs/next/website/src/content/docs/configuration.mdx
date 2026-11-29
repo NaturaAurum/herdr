@@ -7,6 +7,18 @@ Herdr works without a config file. Add one when you want custom keys, themes, si
 
 The [Config reference](/docs/config-reference/) lists every setting and keybinding, with types, defaults, and allowed values. This page covers setup, common recipes, and configuration structures that need more explanation than a reference row.
 
+## Using the personal fork alongside Herdr (macOS)
+
+The fork builds `herdrd`; it does not install or replace `herdr`. Build with `cargo build --release --locked --bin herdrd` and run `./target/release/herdrd` from a separate terminal. Keep using `herdr` for official sessions. Do not alias one name to the other. The fork stores its own config, session sockets and plugins under `~/.config/herdrd`, and creates worktrees under `~/.herdrd/worktrees`. Its updater cannot install official releases. Do not copy socket overrides or the official plugin registry to the fork.
+
+On desktop, click an account at the right end of the footer to see its limits, reset times and tickets. `+N` opens accounts that did not fit. Shared accounts are read-only: their figures come from the official `ai-usage` plugin's last saved report. If that plugin stops updating, the figures become stale. A missing report is not zero usage. Run `herdrd usage --help` to manage separate fork accounts.
+
+The footer shows the percentage remaining. In the Usage panel, the filled part of each bar shows the percentage **used**; the number beside it shows the percentage **left**. The bar turns yellow at 70% used and red at 90%. A stale report keeps its last known value even after its reset time passes. The footer and panel use the sidebar background. Service markers use the plugin's colors, including overrides from its `colors.json`.
+
+Click **GH** to inspect the focused local checkout's pull request, stack, checks and review threads. **Diff** shows semantic changes against `HEAD`, including staged and unstaged tracked files. It needs `sem` on `PATH` and the macOS network sandbox; there is no unsandboxed fallback. Neither view runs commands on a local path supplied by an SSH endpoint. Open the inspector from the keyboard with the configured prefix followed by `i`; use `Tab` to switch sections, `r` to refresh and `x` to close it.
+
+Spaces and the default Spaces-ordered Agents view group linked worktrees using `git config branch.<child>.herdr-parent <parent>`. This sets display ancestry, not the Git merge base. Set two children's parent to the same branch to show them as siblings even if their PRs are stacked. Click a disclosure to fold that group in one panel without folding it in the other. A parent with no agent is a heading, not a selectable agent. Existing sidebar tokens, styles and custom agent views remain available.
+
 ## Config file
 
 Herdr reads config from:
@@ -99,7 +111,7 @@ Set the root directory Herdr uses for Git worktree checkouts created from the si
 
 ```toml
 [worktrees]
-directory = "~/.herdr/worktrees"
+directory = "~/.herdrd/worktrees"
 ```
 
 Herdr creates checkouts under `<directory>/<repo>/<branch-slug>`. For sibling-style checkouts, set this to a directory such as `~/Projects/herdr-worktrees`. Relative values are resolved to an absolute path when the app applies the config.
@@ -378,6 +390,8 @@ rows = [
   ["branch", "git_status"],
 ]
 ```
+
+In this fork, the Agents panel can group stacked worktrees when sorted by spaces. Set the parent in the repository, for example `git config --local branch.stack-2.herdr-parent orchestrator`. The parent must be an open linked worktree in the same repository. Its agent rows appear above the indented child rows; if it has no agent, only its workspace title appears. Set the same parent on each sibling branch, regardless of the branch it was created from. Priority sorting and custom agent views keep their own order.
 
 Agent rows accept these built-in tokens:
 

@@ -100,6 +100,14 @@ impl ClientShellState {
         if !self.config.mouse_capture {
             self.hits = ShellHitMap::default();
         }
+        let context = self.inspector_render_context();
+        self.inspector.render(
+            &mut buffer,
+            &layout,
+            &self.config,
+            &context,
+            &mut self.hits.inspector,
+        );
         let message = self.endpoint_error.clone().unwrap_or_else(|| {
             let status = self
                 .endpoint_status(&self.active_endpoint_id)
@@ -127,7 +135,7 @@ impl ClientShellState {
         }
         render::render_mode_bar(
             &mut buffer,
-            Rect::new(0, 0, cols, rows),
+            Rect::new(0, 0, cols, rows - layout.footer.height),
             self.mode,
             None,
             self.endpoint_error.as_deref(),
@@ -234,6 +242,14 @@ impl ClientShellState {
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
             },
+        );
+        let context = self.inspector_render_context();
+        self.inspector.render(
+            &mut buffer,
+            &layout,
+            &self.config,
+            &context,
+            &mut self.hits.inspector,
         );
         self.hits.panes = surface
             .panes

@@ -51,6 +51,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) preferences: preferences::ClientChromePreferences,
     pub(super) startup_config_diagnostic: Option<String>,
     pub(super) startup_onboarding: bool,
+    pub(super) inspector: super::inspector::InspectorLayoutConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,8 @@ pub(super) struct ClientShellLayout {
     pub tab_bar: Rect,
     pub mobile_header: Rect,
     pub pane_surface: Rect,
+    pub inspector: Rect,
+    pub footer: Rect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +98,8 @@ pub(super) struct ShellHitMap {
     pub(super) pane_splits: Vec<PaneSplitHit>,
     pub(super) agents: Vec<(Rect, String)>,
     pub(super) endpoint_agents: Vec<(Rect, ClientEndpointId, String)>,
+    /// Disclosure targets in the Agents panel as (target, endpoint, fold key).
+    pub(super) agent_folds: Vec<(Rect, ClientEndpointId, String)>,
     pub(super) agent_body: Rect,
     pub(super) agent_scrollbar: Rect,
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
@@ -138,6 +143,7 @@ pub(super) struct ShellHitMap {
     pub(super) release_notes_scrollbar: Rect,
     pub(super) release_notes_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) release_notes_max_scroll: usize,
+    pub(super) inspector: super::inspector::InspectorHits,
 }
 
 #[derive(Clone)]
@@ -960,6 +966,7 @@ pub(crate) struct ClientShellState {
     pub(super) endpoint_error: Option<String>,
     pub(super) endpoint_error_deadline: Option<std::time::Instant>,
     pub(super) dismissed_product_announcement: Option<(String, String)>,
+    pub(super) inspector: super::inspector::InspectorState,
 }
 
 pub(super) fn product_announcement_state(
@@ -990,6 +997,8 @@ pub(super) fn release_notes_state(
 pub(super) struct WorkspaceEntry {
     pub(super) index: usize,
     pub(super) indented: bool,
+    /// Levels below a root Space; zero when not indented.
+    pub(super) depth: usize,
     pub(super) last_child: bool,
 }
 
@@ -1012,6 +1021,11 @@ impl ClientShellState {
             .sidebar_width
             .unwrap_or(config.sidebar_width)
             .clamp(min_width, max_width);
+        let inspector = super::inspector::InspectorState::new(
+            config.inspector.clone(),
+            preferences.inspector_open,
+            preferences.inspector_width,
+        );
         let sidebar_section_split = preferences
             .sidebar_section_split
             .filter(|split| split.is_finite())
@@ -1128,6 +1142,7 @@ impl ClientShellState {
             endpoint_error: None,
             endpoint_error_deadline: None,
             dismissed_product_announcement: None,
+            inspector,
         }
     }
 
@@ -1164,6 +1179,13 @@ impl ClientShellState {
         } else {
             self.remote_collapsed_groups.get(endpoint_id)
         }
+    }
+
+    pub(super) fn agent_folds(&self) -> super::aggregate_navigation::AgentFolds<'_> {
+        super::aggregate_navigation::AgentFolds::new(
+            &self.collapsed_groups,
+            &self.remote_collapsed_groups,
+        )
     }
 
     pub(super) fn group_is_collapsed(&self, endpoint_id: &ClientEndpointId, key: &str) -> bool {
@@ -1226,6 +1248,7 @@ impl ClientShellState {
             self.sidebar_collapsed,
             self.focused_tab_count(),
             self.sidebar_width,
+            self.inspector.requested_width(),
         )
     }
 

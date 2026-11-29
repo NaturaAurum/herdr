@@ -360,11 +360,9 @@ impl App {
     }
 
     fn workspace_list_info(&self) -> Vec<crate::api::schema::WorkspaceInfo> {
-        self.state
-            .workspaces
-            .iter()
-            .enumerate()
-            .map(|(idx, _)| self.workspace_info(idx))
+        let parents = crate::workspace::resolve_worktree_parents(&self.state.workspaces);
+        (0..self.state.workspaces.len())
+            .map(|idx| self.workspace_info_with_parents(idx, &parents))
             .collect()
     }
 }

@@ -212,6 +212,10 @@ pub(super) fn render_collapsed(
         state.endpoints,
         state.active_endpoint_id,
         config,
+        super::aggregate_navigation::AgentFolds::new(
+            state.collapsed_groups,
+            state.remote_collapsed_groups,
+        ),
         hits,
     );
     hits.sidebar_toggle = if area.is_empty() || workspace_area.width == 0 {
@@ -274,6 +278,9 @@ pub(super) fn render_expanded(
         },
     }
     let mut rows = Vec::new();
+    let mut projections = (0..state.endpoints.len())
+        .map(|_| None)
+        .collect::<Vec<Option<super::sidebar::SpaceProjection>>>();
     for (endpoint_index, endpoint) in state.endpoints.iter().enumerate() {
         rows.push(Row::Endpoint(endpoint_index));
         if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
@@ -282,14 +289,12 @@ pub(super) fn render_expanded(
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                 .unwrap_or(&empty_collapsed_groups);
-            rows.extend(
-                super::sidebar::workspace_entries(snapshot, collapsed_groups)
-                    .into_iter()
-                    .map(|entry| Row::Workspace {
-                        endpoint: endpoint_index,
-                        entry,
-                    }),
-            );
+            let projection = super::sidebar::space_projection(snapshot, collapsed_groups);
+            rows.extend(projection.entries.iter().map(|entry| Row::Workspace {
+                endpoint: endpoint_index,
+                entry: *entry,
+            }));
+            projections[endpoint_index] = Some(projection);
         }
     }
     let body = Rect::new(
@@ -306,22 +311,18 @@ pub(super) fn render_expanded(
         .map(|row| match row {
             Row::Endpoint(_) => 1,
             Row::Workspace { endpoint, entry } => {
-                let endpoint = &state.endpoints[*endpoint];
-                let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
-                    .unwrap_or(&empty_collapsed_groups);
+                let endpoint_index = *endpoint;
+                let endpoint = &state.endpoints[endpoint_index];
                 endpoint
                     .snapshot
                     .as_deref()
-                    .and_then(|snapshot| {
+                    .zip(projections[endpoint_index].as_ref())
+                    .and_then(|(snapshot, projection)| {
                         let workspace = snapshot.workspaces.get(entry.index)?;
                         Some(
                             super::sidebar::workspace_rows(
                                 workspace,
-                                super::sidebar::displayed_workspace_status(
-                                    snapshot,
-                                    workspace,
-                                    collapsed_groups,
-                                ),
+                                projection.nodes[entry.index].status,
                                 entry.indented,
                                 &config.spaces,
                             )
@@ -433,20 +434,19 @@ pub(super) fn render_expanded(
                     .saturating_add(gaps.get(row_index).copied().unwrap_or(0));
             }
             Row::Workspace { endpoint, entry } => {
-                let endpoint = &state.endpoints[*endpoint];
-                let Some(snapshot) = endpoint.snapshot.as_deref() else {
+                let endpoint_index = *endpoint;
+                let endpoint = &state.endpoints[endpoint_index];
+                let (Some(snapshot), Some(projection)) = (
+                    endpoint.snapshot.as_deref(),
+                    projections[endpoint_index].as_ref(),
+                ) else {
                     continue;
                 };
                 let Some(workspace) = snapshot.workspaces.get(entry.index) else {
                     continue;
                 };
-                let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
-                    .unwrap_or(&empty_collapsed_groups);
-                let status = super::sidebar::displayed_workspace_status(
-                    snapshot,
-                    workspace,
-                    collapsed_groups,
-                );
+                let node = &projection.nodes[entry.index];
+                let status = node.status;
                 let tokens = super::sidebar::workspace_rows(
                     workspace,
                     status,
@@ -489,14 +489,8 @@ pub(super) fn render_expanded(
                             .add_modifier(Modifier::DIM),
                     );
                 }
-                let group_toggle = super::sidebar::render_parent_group_toggle(
-                    buffer,
-                    rect,
-                    snapshot,
-                    entry.index,
-                    collapsed_groups,
-                    palette,
-                );
+                let group_toggle =
+                    super::sidebar::render_parent_group_toggle(buffer, rect, node, palette);
                 hits.workspaces.push(WorkspaceHit {
                     rect,
                     endpoint_id: endpoint.endpoint_id.clone(),
@@ -560,6 +554,10 @@ pub(super) fn render_expanded(
         state.endpoints,
         state.active_endpoint_id,
         config,
+        super::aggregate_navigation::AgentFolds::new(
+            state.collapsed_groups,
+            state.remote_collapsed_groups,
+        ),
         state.agent_scroll,
         hits,
     );

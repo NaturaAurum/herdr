@@ -534,7 +534,7 @@ impl ClientShellState {
                                 worktree.key == *key && !worktree.is_linked_worktree
                             })
                         })
-                        .is_some_and(|workspace| workspace.workspace_id == hit.workspace_id)
+                        .is_none_or(|workspace| workspace.workspace_id == hit.workspace_id)
                 })
             })
             .map(|hit| (Some(hit.workspace_id.clone()), hit.rect.y.saturating_sub(1)))
@@ -1018,6 +1018,9 @@ impl ClientShellState {
             return;
         }
         if self.handle_mobile_mouse(mouse, outcome) {
+            return;
+        }
+        if self.handle_inspector_mouse(mouse, outcome) {
             return;
         }
         if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
@@ -2088,12 +2091,31 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                let agent_fold = self
+                    .hits
+                    .agent_folds
+                    .iter()
+                    .find(|(rect, _, _)| super::contains(*rect, point))
+                    .map(|(_, endpoint_id, key)| (endpoint_id.clone(), key.clone()));
+                if let Some((endpoint_id, key)) = agent_fold {
+                    self.toggle_collapsed_group(&endpoint_id, key);
+                    outcome.repaint = true;
+                    self.persist_chrome_preferences(outcome);
+                    return;
+                }
                 let group_toggle = self.hits.workspaces.iter().find_map(|hit| {
                     let (rect, key) = hit.group_toggle.as_ref()?;
-                    super::contains(*rect, point).then(|| (hit.endpoint_id.clone(), key.clone()))
+                    super::contains(*rect, point).then(|| {
+                        (
+                            hit.endpoint_id.clone(),
+                            hit.workspace_id.clone(),
+                            key.clone(),
+                        )
+                    })
                 });
-                if let Some((endpoint_id, key)) = group_toggle {
+                if let Some((endpoint_id, workspace_id, key)) = group_toggle {
                     self.toggle_collapsed_group(&endpoint_id, key);
+                    self.keep_navigation_visible(&endpoint_id, &workspace_id);
                     outcome.repaint = true;
                     self.persist_chrome_preferences(outcome);
                     return;

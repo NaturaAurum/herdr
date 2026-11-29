@@ -4,7 +4,7 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
-fn workspace_selection_background(palette: &Palette) -> ratatui::style::Color {
+pub(in crate::client::shell) fn selection_background(palette: &Palette) -> ratatui::style::Color {
     if palette.selection_bg == ratatui::style::Color::Reset {
         palette.active_row_bg
     } else {
@@ -50,10 +50,11 @@ pub(crate) fn render_collapsed_sidebar(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     selected_workspace_id: Option<&str>,
+    collapsed_groups: &HashSet<String>,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
-    let selection_background = workspace_selection_background(palette);
+    let selection_background = selection_background(palette);
     let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
     render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(area);
@@ -127,10 +128,11 @@ pub(crate) fn render_collapsed_sidebar(
         detail_area.width,
         detail_area.height.saturating_sub(1),
     );
-    for (index, pane_id) in super::ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
-        .into_iter()
-        .take(detail_content.height as usize)
-        .enumerate()
+    for (index, pane_id) in
+        super::ordered_agent_pane_ids(snapshot, config.agent_panel_sort, Some(collapsed_groups))
+            .into_iter()
+            .take(detail_content.height as usize)
+            .enumerate()
     {
         let Some(agent) = snapshot
             .agents
@@ -226,7 +228,8 @@ pub(crate) fn render_sidebar(
             .add_modifier(Modifier::BOLD),
     );
 
-    let entries = workspace_entries(snapshot, state.collapsed_groups);
+    let projection = space_projection(snapshot, state.collapsed_groups);
+    let entries = &projection.entries;
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -245,7 +248,7 @@ pub(crate) fn render_sidebar(
                 .map(|workspace| {
                     workspace_rows(
                         workspace,
-                        displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
+                        projection.nodes[entry.index].status,
                         entry.indented,
                         &config.spaces,
                     )
@@ -303,7 +306,7 @@ pub(crate) fn render_sidebar(
         let Some(workspace) = snapshot.workspaces.get(entry.index) else {
             continue;
         };
-        let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
+        let status = projection.nodes[entry.index].status;
         let rows = workspace_rows(workspace, status, entry.indented, &config.spaces);
         let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
         if y.saturating_add(row_height) > body.bottom() {
@@ -334,14 +337,8 @@ pub(crate) fn render_sidebar(
             dragged,
             palette,
         );
-        let group_toggle = render_parent_group_toggle(
-            buffer,
-            rect,
-            snapshot,
-            entry.index,
-            state.collapsed_groups,
-            palette,
-        );
+        let group_toggle =
+            render_parent_group_toggle(buffer, rect, &projection.nodes[entry.index], palette);
         hits.workspaces.push(WorkspaceHit {
             rect,
             endpoint_id: ClientEndpointId::Local,
@@ -435,6 +432,7 @@ pub(crate) fn render_sidebar(
         detail_area,
         snapshot,
         config,
+        state.collapsed_groups,
         state.agent_scroll,
         hits,
     );
@@ -455,119 +453,271 @@ pub(crate) fn render_sidebar(
     );
 }
 
+/// One Spaces row's fold state, computed once per projection.
+pub(in crate::client::shell) struct SpaceNode {
+    /// Fold identity when the node has foldable children.
+    pub(in crate::client::shell) fold_key: Option<String>,
+    pub(in crate::client::shell) folded: bool,
+    /// Status shown on the row; a folded node rolls up everything hidden below it.
+    pub(in crate::client::shell) status: crate::api::schema::AgentStatus,
+}
+
+/// Visible Spaces rows plus per-workspace node data, indexed like `snapshot.workspaces`.
+pub(in crate::client::shell) struct SpaceProjection {
+    pub(in crate::client::shell) entries: Vec<WorkspaceEntry>,
+    pub(in crate::client::shell) nodes: Vec<SpaceNode>,
+}
+
+#[derive(Default)]
+struct Subtree {
+    status: Option<crate::api::schema::AgentStatus>,
+    focused: Option<usize>,
+}
+
+impl Subtree {
+    fn merge(&mut self, other: Subtree) {
+        self.status = match (self.status, other.status) {
+            (Some(left), Some(right)) => Some(if status_priority(right) > status_priority(left) {
+                right
+            } else {
+                left
+            }),
+            (left, right) => left.or(right),
+        };
+        self.focused = self.focused.or(other.focused);
+    }
+}
+
+struct SpaceWalk<'a> {
+    snapshot: &'a ClientShellSnapshot,
+    children: Vec<Vec<usize>>,
+    /// Repository key and its primaries (snapshot order) for primaries of grouped repos.
+    primaries: HashMap<&'a str, Vec<usize>>,
+    group_key: Vec<Option<&'a str>>,
+    linked_status: HashMap<&'a str, crate::api::schema::AgentStatus>,
+    seen: Vec<bool>,
+    entries: Vec<WorkspaceEntry>,
+    nodes: Vec<SpaceNode>,
+}
+
+impl SpaceWalk<'_> {
+    fn visit(&mut self, index: usize, depth: usize, last_child: bool, hidden: bool) -> Subtree {
+        if std::mem::replace(&mut self.seen[index], true) {
+            return Subtree::default();
+        }
+        if !hidden {
+            self.entries.push(WorkspaceEntry {
+                index,
+                indented: depth > 0,
+                depth,
+                last_child,
+            });
+        }
+        // Duplicate repository primaries stay flat and adjacent, before the shared children.
+        let mut siblings = Vec::new();
+        if depth == 0 {
+            if let Some(group) = self.group_key[index]
+                .and_then(|key| self.primaries.get(key))
+                .filter(|group| group.first() == Some(&index))
+            {
+                for sibling in group.iter().skip(1).copied() {
+                    if !std::mem::replace(&mut self.seen[sibling], true) {
+                        if !hidden {
+                            self.entries.push(WorkspaceEntry {
+                                index: sibling,
+                                indented: false,
+                                depth: 0,
+                                last_child: false,
+                            });
+                        }
+                        siblings.push(sibling);
+                    }
+                }
+            }
+        }
+        let mut below = self.descend(index, depth, hidden);
+        let result = Subtree {
+            status: Some(self.snapshot.workspaces[index].agent_status),
+            focused: self.snapshot.workspaces[index].focused.then_some(index),
+        };
+        for sibling in siblings {
+            let mut sibling_below = self.descend(sibling, 0, hidden);
+            let own = self.snapshot.workspaces[sibling].agent_status;
+            sibling_below.merge(Subtree {
+                status: Some(own),
+                focused: self.snapshot.workspaces[sibling].focused.then_some(sibling),
+            });
+            self.settle(sibling, &sibling_below);
+        }
+        let folded_here = !hidden && !self.children[index].is_empty() && self.nodes[index].folded;
+        if folded_here {
+            if let Some(active) = below.focused {
+                self.entries.push(WorkspaceEntry {
+                    index: active,
+                    indented: true,
+                    depth: depth + 1,
+                    last_child: true,
+                });
+            }
+        }
+        below.merge(result);
+        self.settle(index, &below);
+        below
+    }
+
+    /// Visits the children of `index`; children hide when `index` is folded.
+    fn descend(&mut self, index: usize, depth: usize, hidden: bool) -> Subtree {
+        let children = std::mem::take(&mut self.children[index]);
+        let hide = hidden || (!children.is_empty() && self.nodes[index].folded);
+        let mut below = Subtree::default();
+        for (position, child) in children.iter().enumerate() {
+            let sub = self.visit(*child, depth + 1, position + 1 == children.len(), hide);
+            below.merge(sub);
+        }
+        self.children[index] = children;
+        below
+    }
+
+    /// Rolled-up status for a folded node: itself, everything below, and its repo's linked worktrees.
+    fn settle(&mut self, index: usize, subtree: &Subtree) {
+        if !self.nodes[index].folded {
+            return;
+        }
+        let mut rolled = Subtree {
+            status: subtree.status,
+            focused: None,
+        };
+        if let Some(linked) = self.group_key[index].and_then(|key| self.linked_status.get(key)) {
+            rolled.merge(Subtree {
+                status: Some(*linked),
+                focused: None,
+            });
+        }
+        if let Some(status) = rolled.status {
+            self.nodes[index].status = status;
+        }
+    }
+}
+
+/// Spaces tree and its fold state. A runtime parent wins; otherwise a linked worktree hangs
+/// under the first primary of its repository, keeping the repository group fallback.
+pub(in crate::client::shell) fn space_projection(
+    snapshot: &ClientShellSnapshot,
+    collapsed_groups: &HashSet<String>,
+) -> SpaceProjection {
+    let count = snapshot.workspaces.len();
+    let index = snapshot
+        .workspaces
+        .iter()
+        .enumerate()
+        .map(|(index, workspace)| (workspace.workspace_id.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let mut primaries = HashMap::<&str, Vec<usize>>::new();
+    let mut linked_status = HashMap::<&str, crate::api::schema::AgentStatus>::new();
+    for (position, workspace) in snapshot.workspaces.iter().enumerate() {
+        let Some(worktree) = &workspace.worktree else {
+            continue;
+        };
+        if worktree.is_linked_worktree {
+            linked_status
+                .entry(worktree.key.as_str())
+                .and_modify(|status| {
+                    if status_priority(workspace.agent_status) > status_priority(*status) {
+                        *status = workspace.agent_status;
+                    }
+                })
+                .or_insert(workspace.agent_status);
+        } else {
+            primaries
+                .entry(worktree.key.as_str())
+                .or_default()
+                .push(position);
+        }
+    }
+    primaries.retain(|key, _| linked_status.contains_key(key));
+    let mut group_key = vec![None; count];
+    for (key, members) in &primaries {
+        for member in members {
+            group_key[*member] = Some(*key);
+        }
+    }
+    let parents = snapshot
+        .workspaces
+        .iter()
+        .enumerate()
+        .map(|(child, workspace)| {
+            workspace
+                .worktree_parent_id()
+                .and_then(|id| index.get(id).copied())
+                .or_else(|| {
+                    let worktree = workspace
+                        .worktree
+                        .as_ref()
+                        .filter(|worktree| worktree.is_linked_worktree)?;
+                    primaries.get(worktree.key.as_str())?.first().copied()
+                })
+                .filter(|parent| *parent != child)
+        })
+        .collect::<Vec<_>>();
+    let mut children = vec![Vec::new(); count];
+    for (child, parent) in parents.iter().enumerate() {
+        if let Some(parent) = parent {
+            children[*parent].push(child);
+        }
+    }
+    let nodes = snapshot
+        .workspaces
+        .iter()
+        .enumerate()
+        .map(|(position, workspace)| {
+            let fold_key = group_key[position].map(str::to_owned).or_else(|| {
+                (!children[position].is_empty())
+                    .then(|| format!("spaces:{}", workspace.workspace_id))
+            });
+            SpaceNode {
+                folded: fold_key
+                    .as_ref()
+                    .is_some_and(|key| collapsed_groups.contains(key)),
+                fold_key,
+                status: workspace.agent_status,
+            }
+        })
+        .collect();
+    let mut walk = SpaceWalk {
+        snapshot,
+        children,
+        primaries,
+        group_key,
+        linked_status,
+        seen: vec![false; count],
+        entries: Vec::with_capacity(count),
+        nodes,
+    };
+    for start in 0..count {
+        if walk.seen[start] {
+            continue;
+        }
+        // Climb to the root; a cycle ends after `count` hops on one of its members.
+        let mut root = start;
+        for _ in 0..count {
+            match parents[root] {
+                Some(parent) => root = parent,
+                None => break,
+            }
+        }
+        walk.visit(root, 0, false, false);
+    }
+    SpaceProjection {
+        entries: walk.entries,
+        nodes: walk.nodes,
+    }
+}
+
 pub(crate) fn workspace_entries(
     snapshot: &ClientShellSnapshot,
     collapsed_groups: &HashSet<String>,
 ) -> Vec<WorkspaceEntry> {
-    let mut members = HashMap::<&str, Vec<usize>>::new();
-    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
-        if let Some(worktree) = &workspace.worktree {
-            members.entry(&worktree.key).or_default().push(index);
-        }
-    }
-    let grouped = members
-        .iter()
-        .filter(|(_, indices)| {
-            indices.iter().any(|index| {
-                snapshot.workspaces[*index]
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|worktree| worktree.is_linked_worktree)
-            }) && indices.iter().any(|index| {
-                snapshot.workspaces[*index]
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|worktree| !worktree.is_linked_worktree)
-            })
-        })
-        .map(|(key, _)| *key)
-        .collect::<HashSet<_>>();
-    let mut emitted = HashSet::<&str>::new();
-    let mut entries = Vec::new();
-    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
-        let Some(worktree) = workspace
-            .worktree
-            .as_ref()
-            .filter(|worktree| grouped.contains(worktree.key.as_str()))
-        else {
-            entries.push(WorkspaceEntry {
-                index,
-                indented: false,
-                last_child: false,
-            });
-            continue;
-        };
-        if !emitted.insert(&worktree.key) {
-            continue;
-        }
-        let Some(group_members) = members.get(worktree.key.as_str()) else {
-            continue;
-        };
-        for parent in group_members.iter().copied().filter(|member| {
-            snapshot.workspaces[*member]
-                .worktree
-                .as_ref()
-                .is_some_and(|worktree| !worktree.is_linked_worktree)
-        }) {
-            entries.push(WorkspaceEntry {
-                index: parent,
-                indented: false,
-                last_child: false,
-            });
-        }
-        if collapsed_groups.contains(&worktree.key) {
-            if let Some(active) = group_members.iter().copied().find(|member| {
-                let workspace = &snapshot.workspaces[*member];
-                workspace.focused
-                    && workspace
-                        .worktree
-                        .as_ref()
-                        .is_some_and(|worktree| worktree.is_linked_worktree)
-            }) {
-                entries.push(WorkspaceEntry {
-                    index: active,
-                    indented: true,
-                    last_child: true,
-                });
-            }
-            continue;
-        }
-        let children = group_members
-            .iter()
-            .copied()
-            .filter(|member| {
-                snapshot.workspaces[*member]
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|worktree| worktree.is_linked_worktree)
-            })
-            .collect::<Vec<_>>();
-        for (child_index, child) in children.iter().enumerate() {
-            entries.push(WorkspaceEntry {
-                index: *child,
-                indented: true,
-                last_child: child_index + 1 == children.len(),
-            });
-        }
-    }
-    entries
-}
-
-fn parent_group_key(snapshot: &ClientShellSnapshot, index: usize) -> Option<String> {
-    let workspace = snapshot.workspaces.get(index)?;
-    let worktree = workspace.worktree.as_ref()?;
-    if worktree.is_linked_worktree {
-        return None;
-    }
-    snapshot
-        .workspaces
-        .iter()
-        .any(|candidate| {
-            candidate.worktree.as_ref().is_some_and(|candidate| {
-                candidate.key == worktree.key && candidate.is_linked_worktree
-            })
-        })
-        .then(|| worktree.key.clone())
+    space_projection(snapshot, collapsed_groups).entries
 }
 
 pub(in crate::client::shell) fn workspace_close_is_group(
@@ -603,12 +753,10 @@ pub(in crate::client::shell) fn workspace_close_is_group(
 pub(in crate::client::shell) fn render_parent_group_toggle(
     buffer: &mut Buffer,
     workspace_rect: Rect,
-    snapshot: &ClientShellSnapshot,
-    workspace_index: usize,
-    collapsed_groups: &HashSet<String>,
+    node: &SpaceNode,
     palette: &Palette,
 ) -> Option<(Rect, String)> {
-    let key = parent_group_key(snapshot, workspace_index)?;
+    let key = node.fold_key.as_ref()?;
     let toggle = Rect::new(
         workspace_rect.right().saturating_sub(1),
         workspace_rect.y,
@@ -620,44 +768,10 @@ pub(in crate::client::shell) fn render_parent_group_toggle(
         toggle.x,
         toggle.y,
         toggle.width,
-        if collapsed_groups.contains(&key) {
-            "▸"
-        } else {
-            "▾"
-        },
+        if node.folded { "▸" } else { "▾" },
         Style::default().fg(palette.accent),
     );
-    Some((toggle, key))
-}
-
-pub(in crate::client::shell) fn displayed_workspace_status(
-    snapshot: &ClientShellSnapshot,
-    workspace: &ClientShellWorkspace,
-    collapsed_groups: &HashSet<String>,
-) -> crate::api::schema::AgentStatus {
-    let Some(worktree) = workspace
-        .worktree
-        .as_ref()
-        .filter(|worktree| !worktree.is_linked_worktree)
-    else {
-        return workspace.agent_status;
-    };
-    if !collapsed_groups.contains(&worktree.key) {
-        return workspace.agent_status;
-    }
-    snapshot
-        .workspaces
-        .iter()
-        .filter(|candidate| {
-            candidate.worktree.as_ref().is_some_and(|member| {
-                member.key == worktree.key
-                    && (member.is_linked_worktree
-                        || candidate.workspace_id == workspace.workspace_id)
-            })
-        })
-        .map(|candidate| candidate.agent_status)
-        .max_by_key(|status| status_priority(*status))
-        .unwrap_or(workspace.agent_status)
+    Some((toggle, key.clone()))
 }
 
 pub(in crate::client::shell) fn workspace_rows(
@@ -709,16 +823,12 @@ pub(in crate::client::shell) fn render_workspace_rows(
         }
         let mut x = area.x;
         if entry.indented {
-            let prefix = if row_index == 0 {
-                if entry.last_child {
-                    "   └─ "
-                } else {
-                    "   ├─ "
-                }
-            } else if entry.last_child {
-                "        "
-            } else {
-                "   │    "
+            x = x.saturating_add(u16::try_from(entry.depth.saturating_mul(3)).unwrap_or(u16::MAX));
+            let prefix = match (row_index == 0, entry.last_child) {
+                (true, true) => "└─ ",
+                (true, false) => "├─ ",
+                (false, true) => "     ",
+                (false, false) => "│    ",
             };
             x = put_segment(
                 buffer,
@@ -770,7 +880,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
     }
 
     let background = if selected {
-        Some(workspace_selection_background(palette))
+        Some(selection_background(palette))
     } else if dragged {
         Some(palette.surface1)
     } else if focused {

@@ -26,6 +26,21 @@ pub(crate) use super::unix_common::{
 mod bootstrap;
 pub(crate) use bootstrap::{configure_server_daemon_context, prepare_server_process};
 
+pub(crate) fn offline_sem_command() -> Result<std::process::Command, &'static str> {
+    let path = std::env::var_os("PATH").ok_or("sem is not on PATH")?;
+    let sem = std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("sem"))
+        .find(|path| path.is_file())
+        .ok_or("Install sem to view semantic diffs")?;
+    let mut cmd = std::process::Command::new("/usr/bin/sandbox-exec");
+    // sem can upload diffs based on repository-local consent even without SEM_CLOUD.
+    cmd.args(["-p", "(version 1)(allow default)(deny network*)"])
+        .arg(sem)
+        .env_remove("SEM_CLOUD");
+    Ok(cmd)
+}
+
 mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;
 mod power;

@@ -182,11 +182,19 @@ pub(crate) const APP_EVENT_CHANNEL_CAPACITY: usize = 256;
 pub(crate) const APP_EVENT_DRAIN_LIMIT: usize = 64;
 
 fn auto_updates_enabled(background_updates: bool) -> bool {
-    background_updates && !cfg!(debug_assertions)
+    crate::isolation::OFFICIAL_UPDATES_ENABLED && background_updates && !cfg!(debug_assertions)
 }
 
 fn background_update_check_enabled(background_updates: bool, check_enabled: bool) -> bool {
     auto_updates_enabled(background_updates) && check_enabled
+}
+
+#[cfg(test)]
+mod update_gate_tests {
+    #[test]
+    fn background_checks_never_start_for_the_fork() {
+        assert!(!super::background_update_check_enabled(true, true));
+    }
 }
 
 fn load_plugin_registry(
@@ -572,7 +580,8 @@ impl App {
             theme_runtime,
             host_terminal_appearance: None,
             host_terminal_appearance_explicit: false,
-            integration_recommendations: crate::integration::integration_recommendations(),
+            // herdrd never installs shared agent integrations, so it never recommends them.
+            integration_recommendations: Vec::new(),
             agent_manifest_summaries,
             agent_manifest_update_status: crate::detect::manifest_update::load_status(),
             installed_plugins: load_plugin_registry(

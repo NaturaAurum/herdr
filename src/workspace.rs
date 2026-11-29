@@ -38,6 +38,61 @@ pub struct WorktreeSpaceMembership {
     pub is_linked_worktree: bool,
 }
 
+/// Resolves each workspace's `branch.<child>.herdr-parent` to an open linked-worktree workspace
+/// of the same repo, in one O(n) pass (call once per snapshot). Missing, closed, unlinked,
+/// ambiguous, cross-repo and self parents resolve to `None`; a cycle is cut at its lowest-index
+/// member so the result is deterministic.
+pub(crate) fn resolve_worktree_parents(workspaces: &[Workspace]) -> Vec<Option<usize>> {
+    fn wanted(ws: &Workspace) -> Option<(&str, &str)> {
+        let space = ws.cached_git_space.as_ref()?;
+        Some((&space.key, space.worktree_parent_branch.as_deref()?))
+    }
+    if !workspaces.iter().any(|ws| wanted(ws).is_some()) {
+        return Vec::new();
+    }
+    // (repo key, branch) -> the only open linked workspace on it; `None` once ambiguous.
+    let mut by_branch: HashMap<(&str, &str), Option<usize>> = HashMap::new();
+    for (index, ws) in workspaces.iter().enumerate() {
+        if let (Some(space), Some(branch)) = (&ws.cached_git_space, ws.cached_git_branch.as_deref())
+        {
+            if space.is_linked_worktree {
+                by_branch
+                    .entry((space.key.as_str(), branch))
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(index));
+            }
+        }
+    }
+    let mut parents: Vec<Option<usize>> = workspaces
+        .iter()
+        .enumerate()
+        .map(|(index, child)| {
+            let parent = by_branch.get(&wanted(child)?).copied().flatten()?;
+            (parent != index).then_some(parent)
+        })
+        .collect();
+    let mut visited = vec![false; parents.len()];
+    let mut path = Vec::new();
+    for start in 0..parents.len() {
+        let mut cursor = Some(start);
+        while let Some(i) = cursor {
+            if visited[i] {
+                if let Some(first) = path.iter().position(|&node| node == i) {
+                    if let Some(&cut) = path[first..].iter().min() {
+                        parents[cut] = None;
+                    }
+                }
+                break;
+            }
+            visited[i] = true;
+            path.push(i);
+            cursor = parents[i];
+        }
+        path.clear();
+    }
+    parents
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceGitStatus {
     pub workspace_id: String,
@@ -1427,6 +1482,78 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parent_workspace(branch: &str, parent: Option<&str>, key: &str) -> Workspace {
+        parent_workspace_linked(branch, parent, key, true)
+    }
+
+    fn parent_workspace_linked(
+        branch: &str,
+        parent: Option<&str>,
+        key: &str,
+        linked: bool,
+    ) -> Workspace {
+        let mut ws = Workspace::test_new(branch);
+        ws.cached_git_branch = Some(branch.into());
+        ws.cached_git_space = Some(GitSpaceMetadata {
+            key: key.into(),
+            checkout_key: branch.into(),
+            repo_name: "repo".into(),
+            repo_root: PathBuf::from("/repo"),
+            is_linked_worktree: linked,
+            worktree_parent_branch: parent.map(str::to_string),
+        });
+        ws
+    }
+
+    #[test]
+    fn worktree_parents_ignore_missing_cross_repo_and_ambiguous() {
+        let workspaces = [
+            parent_workspace("main", None, "r"),
+            parent_workspace("lead", None, "r"),
+            parent_workspace("a", Some("lead"), "r"),
+            parent_workspace_linked("m", None, "r", false),
+            parent_workspace("u", Some("m"), "r"),
+            parent_workspace("b", Some("gone"), "r"),
+            parent_workspace("c", Some("main"), "other"),
+            parent_workspace("d", Some("dup"), "r"),
+            parent_workspace("dup", None, "r"),
+            parent_workspace("dup", None, "r"),
+        ];
+        let got = resolve_worktree_parents(&workspaces);
+        assert_eq!(
+            got,
+            [
+                None,
+                None,
+                Some(1),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+        // closed parent: removing it leaves the child unparented
+        assert_eq!(resolve_worktree_parents(&workspaces[2..3]), [None]);
+    }
+
+    #[test]
+    fn worktree_parent_cycles_are_cut_at_lowest_index() {
+        let workspaces = [
+            parent_workspace("a", Some("b"), "r"),
+            parent_workspace("b", Some("c"), "r"),
+            parent_workspace("c", Some("a"), "r"),
+            parent_workspace("s", Some("s"), "r"),
+            parent_workspace("t", Some("a"), "r"),
+        ];
+        assert_eq!(
+            resolve_worktree_parents(&workspaces),
+            [None, Some(2), Some(0), None, Some(0)]
+        );
+    }
 
     #[test]
     fn generated_workspace_ids_are_short_base32_handles() {

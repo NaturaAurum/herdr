@@ -3,8 +3,8 @@ use super::harness::*;
 #[test]
 fn cli_allows_same_protocol_different_version_and_preserves_server_error() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    fs::create_dir_all(base.join("herdrd")).unwrap();
+    let socket_path = base.join("herdrd").join("herdr.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {
@@ -64,8 +64,8 @@ fn cli_allows_same_protocol_different_version_and_preserves_server_error() {
 #[test]
 fn server_live_handoff_bypasses_protocol_guard() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    fs::create_dir_all(base.join("herdrd")).unwrap();
+    let socket_path = base.join("herdrd").join("herdr.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {
@@ -96,8 +96,8 @@ fn server_live_handoff_bypasses_protocol_guard() {
 #[test]
 fn plugin_list_preserves_protocol_mismatch_envelope() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    fs::create_dir_all(base.join("herdrd")).unwrap();
+    let socket_path = base.join("herdrd").join("herdr.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {

@@ -100,11 +100,7 @@ fn server_integrity_requires_startup_consent_on_both_endpoints() {
         child: None,
         directory,
     };
-    let app_dir = if cfg!(debug_assertions) {
-        "herdr-dev"
-    } else {
-        "herdr"
-    };
+    let app_dir = "herdrd";
     let session_dir = server
         .directory
         .join(app_dir)
@@ -134,7 +130,7 @@ fn server_integrity_requires_startup_consent_on_both_endpoints() {
             configuration,
         )
         .unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_herdr"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_herdrd"));
         command.args(["--session", "integrity-test", "server"]);
         if allow_unelevated {
             command.arg("--allow-unelevated-clients");

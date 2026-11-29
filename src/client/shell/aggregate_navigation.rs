@@ -42,10 +42,57 @@ pub(super) fn cached_endpoint_snapshots(
         })
 }
 
+/// Per-endpoint fold sets, so one endpoint's folds never affect another's.
+#[derive(Clone, Copy, Default)]
+pub(super) struct AgentFolds<'a> {
+    local: Option<&'a HashSet<String>>,
+    remote: Option<&'a HashMap<ClientEndpointId, HashSet<String>>>,
+}
+
+impl<'a> AgentFolds<'a> {
+    pub(super) fn new(
+        local: &'a HashSet<String>,
+        remote: &'a HashMap<ClientEndpointId, HashSet<String>>,
+    ) -> Self {
+        Self {
+            local: Some(local),
+            remote: Some(remote),
+        }
+    }
+
+    fn for_endpoint(self, endpoint_id: &ClientEndpointId) -> Option<&'a HashSet<String>> {
+        if endpoint_id.is_local() {
+            self.local
+        } else {
+            self.remote?.get(endpoint_id)
+        }
+    }
+}
+
 pub(super) struct AggregateAgentRow<'a> {
     pub(super) endpoint: CachedEndpointSnapshot<'a>,
     pub(super) agent: &'a ClientShellAgent,
     pub(super) recency: u64,
+    pub(super) depth: usize,
+    pub(super) fold: Option<super::agent_sidebar::AgentFold>,
+}
+
+pub(super) enum AggregateItem<'a> {
+    /// Agentless parent heading; interactive only through its disclosure.
+    Heading {
+        endpoint: CachedEndpointSnapshot<'a>,
+        heading: super::agent_sidebar::AgentHeading<'a>,
+    },
+    Agent(AggregateAgentRow<'a>),
+}
+
+impl<'a> AggregateItem<'a> {
+    fn agent(&self) -> Option<&AggregateAgentRow<'a>> {
+        match self {
+            Self::Agent(row) => Some(row),
+            Self::Heading { .. } => None,
+        }
+    }
 }
 
 pub(super) struct AggregateAgentTarget {
@@ -53,11 +100,85 @@ pub(super) struct AggregateAgentTarget {
     pub(super) pane_id: String,
 }
 
+/// Visible agents only: folded descendants are skipped, headings are dropped.
 pub(super) fn aggregate_agent_rows<'a>(
     endpoints: &'a [ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     sort: crate::config::AgentPanelSortConfig,
+    folds: AgentFolds<'a>,
 ) -> Vec<AggregateAgentRow<'a>> {
+    aggregate_agent_items(endpoints, active_endpoint_id, sort, folds)
+        .into_iter()
+        .filter_map(|item| match item {
+            AggregateItem::Agent(row) => Some(row),
+            AggregateItem::Heading { .. } => None,
+        })
+        .collect()
+}
+
+fn endpoint_items<'a>(
+    endpoint: CachedEndpointSnapshot<'a>,
+    group: bool,
+    ordered: bool,
+    sort: crate::config::AgentPanelSortConfig,
+    folds: AgentFolds<'a>,
+) -> Vec<AggregateItem<'a>> {
+    let collapsed = folds.for_endpoint(endpoint.endpoint_id);
+    let agent_item = |agent: &'a ClientShellAgent, depth, fold| {
+        AggregateItem::Agent(AggregateAgentRow {
+            recency: endpoint
+                .agent_recency
+                .get(&agent.pane_id)
+                .copied()
+                .unwrap_or_default(),
+            endpoint,
+            agent,
+            depth,
+            fold,
+        })
+    };
+    if group {
+        if let Some(rows) = super::agent_sidebar::grouped_rows(endpoint.snapshot, collapsed) {
+            return rows
+                .into_iter()
+                .map(|row| match row {
+                    super::agent_sidebar::GroupedRow::Heading(heading) => {
+                        AggregateItem::Heading { endpoint, heading }
+                    }
+                    super::agent_sidebar::GroupedRow::Agent(item) => {
+                        agent_item(item.agent, item.depth, item.fold)
+                    }
+                })
+                .collect();
+        }
+    }
+    if ordered {
+        return super::agent_sidebar::ordered_agent_pane_ids(endpoint.snapshot, sort, collapsed)
+            .into_iter()
+            .filter_map(|pane_id| {
+                let agent = endpoint
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|agent| agent.pane_id == pane_id)?;
+                Some(agent_item(agent, 0, None))
+            })
+            .collect();
+    }
+    endpoint
+        .snapshot
+        .agents
+        .iter()
+        .map(|agent| agent_item(agent, 0, None))
+        .collect()
+}
+
+pub(super) fn aggregate_agent_items<'a>(
+    endpoints: &'a [ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    sort: crate::config::AgentPanelSortConfig,
+    folds: AgentFolds<'a>,
+) -> Vec<AggregateItem<'a>> {
     let active_index = endpoints
         .iter()
         .position(|endpoint| &endpoint.endpoint_id == active_endpoint_id);
@@ -81,22 +202,9 @@ pub(super) fn aggregate_agent_rows<'a>(
     });
 
     if let Some(Ok(view)) = active_view {
+        let group = view.is_none() && sort == crate::config::AgentPanelSortConfig::Spaces;
         let mut rows = cached_endpoint_snapshots(endpoints)
-            .flat_map(|endpoint| {
-                endpoint
-                    .snapshot
-                    .agents
-                    .iter()
-                    .map(move |agent| AggregateAgentRow {
-                        recency: endpoint
-                            .agent_recency
-                            .get(&agent.pane_id)
-                            .copied()
-                            .unwrap_or_default(),
-                        endpoint,
-                        agent,
-                    })
-            })
+            .flat_map(|endpoint| endpoint_items(endpoint, group, false, sort, folds))
             .collect::<Vec<_>>();
         if let Some(view) = view {
             let context = active_index
@@ -107,21 +215,25 @@ pub(super) fn aggregate_agent_rows<'a>(
                     tab_id: snapshot.focused_tab_id.clone(),
                 });
             if let (Some(context), Some(filter)) = (context.as_ref(), view.filter.as_ref()) {
-                rows.retain(|row| {
-                    crate::agent_view_eval::matches_filter(
-                        context,
-                        &ClientAgentViewEntry::new(row),
-                        filter,
-                    )
+                rows.retain(|item| {
+                    item.agent().is_none_or(|row| {
+                        crate::agent_view_eval::matches_filter(
+                            context,
+                            &ClientAgentViewEntry::new(row),
+                            filter,
+                        )
+                    })
                 });
             }
             if !view.sort.is_empty() {
-                rows.sort_by(|left, right| {
-                    crate::agent_view_eval::compare_entries(
+                // A view never groups, so every item is an agent here.
+                rows.sort_by(|left, right| match (left.agent(), right.agent()) {
+                    (Some(left), Some(right)) => crate::agent_view_eval::compare_entries(
                         &ClientAgentViewEntry::new(left),
                         &ClientAgentViewEntry::new(right),
                         &view.sort,
-                    )
+                    ),
+                    _ => std::cmp::Ordering::Equal,
                 });
                 return rows;
             }
@@ -132,41 +244,26 @@ pub(super) fn aggregate_agent_rows<'a>(
 
     let mut rows = cached_endpoint_snapshots(endpoints)
         .flat_map(|endpoint| {
-            super::agent_sidebar::ordered_agent_pane_ids(endpoint.snapshot, sort)
-                .into_iter()
-                .filter_map(move |pane_id| {
-                    let agent = endpoint
-                        .snapshot
-                        .agents
-                        .iter()
-                        .find(|agent| agent.pane_id == pane_id)?;
-                    Some(AggregateAgentRow {
-                        recency: endpoint
-                            .agent_recency
-                            .get(&pane_id)
-                            .copied()
-                            .unwrap_or_default(),
-                        endpoint,
-                        agent,
-                    })
-                })
+            let group = endpoint.snapshot.agent_view_label.is_none()
+                && sort == crate::config::AgentPanelSortConfig::Spaces;
+            endpoint_items(endpoint, group, true, sort, folds)
         })
         .collect::<Vec<_>>();
     sort_aggregate_rows(&mut rows, sort);
     rows
 }
 
-fn sort_aggregate_rows(
-    rows: &mut [AggregateAgentRow<'_>],
-    sort: crate::config::AgentPanelSortConfig,
-) {
+fn sort_aggregate_rows(rows: &mut [AggregateItem<'_>], sort: crate::config::AgentPanelSortConfig) {
+    // Priority never groups, so headings only appear under the stable Spaces order.
     if sort == crate::config::AgentPanelSortConfig::Priority {
-        rows.sort_by_key(|row| {
-            (
-                row.endpoint.stale(),
-                std::cmp::Reverse(status_priority(row.agent.agent_status)),
-                std::cmp::Reverse(row.recency),
-            )
+        rows.sort_by_key(|item| {
+            item.agent().map(|row| {
+                (
+                    row.endpoint.stale(),
+                    std::cmp::Reverse(status_priority(row.agent.agent_status)),
+                    std::cmp::Reverse(row.recency),
+                )
+            })
         });
     }
 }
@@ -264,8 +361,9 @@ pub(super) fn online_agent_targets(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     sort: crate::config::AgentPanelSortConfig,
+    folds: AgentFolds<'_>,
 ) -> Vec<AggregateAgentTarget> {
-    aggregate_agent_rows(endpoints, active_endpoint_id, sort)
+    aggregate_agent_rows(endpoints, active_endpoint_id, sort, folds)
         .into_iter()
         .filter(|row| !row.endpoint.stale())
         .map(|row| AggregateAgentTarget {

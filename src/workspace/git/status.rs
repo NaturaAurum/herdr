@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use crate::workspace::{GitSpaceMetadata, WorkspaceGitStatusSnapshot};
 
 use super::{
-    config::{deps_current, read_config, stamp, upstream_full_ref, ConfigCtx, FileDep},
+    config::{
+        deps_current, read_config, read_herdr_parent, stamp, upstream_full_ref, ConfigCtx, FileDep,
+    },
     discovery::{
         automatic_workspace_label, canonicalize_best_effort_path, fallback_label_from_cwd,
         git_ref_storage_is_reftable, git_rev_parse_verify, git_space_metadata_from_info,
@@ -133,10 +135,13 @@ pub fn git_status_snapshot_for_cwd_with_demand(
         );
     };
     let auto_label = automatic_workspace_label(cwd, &repository_context.0.repo_root);
-    let space = git_space_metadata_from_info(&repository_context.0);
+    let mut space = git_space_metadata_from_info(&repository_context.0);
 
     if !demand.ahead_behind {
         let fingerprint = fingerprint(repository_context, false);
+        space.worktree_parent_branch = fingerprint
+            .as_ref()
+            .and_then(GitStatusFingerprint::herdr_parent);
         let branch = demand
             .branch
             .then(|| fingerprint.as_ref()?.branch_name())
@@ -170,6 +175,7 @@ pub fn git_status_snapshot_for_cwd_with_demand(
         );
     };
     let branch = fingerprint.branch_name().map(str::to_string);
+    space.worktree_parent_branch = fingerprint.herdr_parent();
 
     if let Some(cached) = cached.filter(|entry| entry.fingerprint.as_ref() == Some(&fingerprint)) {
         let snapshot = WorkspaceGitStatusSnapshot {
@@ -230,6 +236,10 @@ fn fingerprint(mut repo: RepoContext, include_upstream: bool) -> Option<GitStatu
 }
 
 impl GitStatusFingerprint {
+    fn herdr_parent(&self) -> Option<String> {
+        read_herdr_parent(&self.repository_context.0, self.branch_name()?)
+    }
+
     fn branch_name(&self) -> Option<&str> {
         match &self.head {
             GitHeadIdentity::Branch { short_name, .. } => Some(short_name.as_str()),

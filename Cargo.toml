@@ -3,6 +3,7 @@ name = "herdr"
 version = "0.9.5"
 edition = "2021"
 build = "build.rs"
+autobins = false
 description = "terminal workspace manager for AI coding agents"
 license = "Apache-2.0"
 repository = "https://github.com/herdrdev/herdr"
@@ -19,6 +20,10 @@ include = [
     "LICENSE",
     "Cargo.toml",
 ]
+
+[[bin]]
+name = "herdrd"
+path = "src/main.rs"
 
 [workspace]
 members = ["crates/ghostty-vt"]

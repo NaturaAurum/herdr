@@ -136,11 +136,7 @@ fn setup_options(
             .unwrap()
             .as_nanos()
     ));
-    let app = if cfg!(debug_assertions) {
-        "herdr-dev"
-    } else {
-        "herdr"
-    };
+    let app = "herdrd";
     fs::create_dir_all(root.join("bin")).unwrap();
     fs::create_dir_all(root.join("config").join(app)).unwrap();
     fs::write(root.join("bin/ssh"), SSH).unwrap();
@@ -150,14 +146,14 @@ fn setup_options(
         "onboarding = false\n[remote]\nmanage_ssh_config = false\n",
     )
     .unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_herdr"))
+    let status = Command::new(env!("CARGO_BIN_EXE_herdrd"))
         .args(["status", "client", "--json"])
         .output()
         .unwrap();
     assert!(status.status.success());
 
     let pair = native_pty_system().openpty(PtySize::default()).unwrap();
-    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_herdrd"));
     if handoff {
         command.args(["--remote", "fake-host", "--handoff"]);
     } else {
@@ -310,18 +306,14 @@ fn machine_add_accepts_help_argument_order() {
         std::process::id()
     ));
     fs::create_dir(&root).unwrap();
-    let app = if cfg!(debug_assertions) {
-        "herdr-dev"
-    } else {
-        "herdr"
-    };
+    let app = "herdrd";
     fs::create_dir_all(root.join("config").join(app)).unwrap();
     fs::write(
         root.join("config").join(app).join("config.toml"),
         "onboarding = false\n[remote]\nmanage_ssh_config = false\n",
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_herdr"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_herdrd"));
     command.args(["machine", "add", "--label", "coder", "workstation.coder"]);
     // Reach remote preparation, but never execute SSH or start a server.
     command.env("PATH", root.join("no-executables"));

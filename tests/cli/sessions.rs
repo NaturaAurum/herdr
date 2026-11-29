@@ -210,7 +210,7 @@ fn dead_server_cli_reports_one_session_aware_json_line() {
         assert_eq!(
             response["error"]["message"],
             format!(
-                "no herdr server is running at {}; run `{attach_command}` to start or attach it",
+                "no herdrd server is running at {}; run `{attach_command}` to start or attach it",
                 socket_path.display()
             )
         );
@@ -228,11 +228,12 @@ fn dead_server_cli_reports_one_session_aware_json_line() {
         &runtime_dir,
         &["--session", "foo", "workspace", "create"],
     );
-    assert_server_not_running(missing, &named_socket, "herdr session attach foo");
+    assert_server_not_running(missing, &named_socket, "herdrd session attach foo");
 
-    let stale_socket = runtime_dir.join("stale.sock");
+    let stale_socket = config_home.join("herdrd").join("stale.sock");
+    fs::create_dir_all(config_home.join("herdrd")).unwrap();
     drop(UnixListener::bind(&stale_socket).unwrap());
-    let stale = Command::new(env!("CARGO_BIN_EXE_herdr"))
+    let stale = Command::new(env!("CARGO_BIN_EXE_herdrd"))
         .args(["workspace", "create"])
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_RUNTIME_DIR", &runtime_dir)
@@ -242,13 +243,13 @@ fn dead_server_cli_reports_one_session_aware_json_line() {
         .env_remove("HERDR_ENV")
         .output()
         .unwrap();
-    assert_server_not_running(stale, &stale_socket, "herdr");
+    assert_server_not_running(stale, &stale_socket, "herdrd");
 
     cleanup_test_base(&base);
 }
 
 #[test]
-fn integration_commands_run_locally_when_server_is_missing() {
+fn integration_writes_are_refused_but_status_runs_locally_when_server_is_missing() {
     let base = unique_test_dir();
     let home_dir = base.join("home");
     let extensions_dir = home_dir.join(".pi/agent/extensions");
@@ -257,7 +258,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
     let runtime_dir = base.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
     register_runtime_dir(&runtime_dir);
-    let missing_socket = runtime_dir.join("missing.sock");
+    let missing_socket = base.join("config/herdrd/missing.sock");
 
     let expected_extension = extensions_dir.join("herdr-agent-state.ts");
     assert!(
@@ -265,71 +266,78 @@ fn integration_commands_run_locally_when_server_is_missing() {
         "test setup should start without extension file"
     );
 
-    let workspace_list = Command::new(env!("CARGO_BIN_EXE_herdr"))
+    let workspace_list = Command::new(env!("CARGO_BIN_EXE_herdrd"))
         .args(["workspace", "list"])
+        .env("XDG_CONFIG_HOME", base.join("config"))
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .output()
         .unwrap();
     assert_eq!(workspace_list.status.code(), Some(1));
 
-    let integration_install = Command::new(env!("CARGO_BIN_EXE_herdr"))
+    let integration_install = Command::new(env!("CARGO_BIN_EXE_herdrd"))
         .args(["integration", "install", "pi"])
+        .env("XDG_CONFIG_HOME", base.join("config"))
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .output()
         .unwrap();
-    assert_eq!(integration_install.status.code(), Some(0));
+    assert_eq!(integration_install.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&integration_install.stderr)
+        .contains("herdrd does not install or remove agent integrations"));
     assert!(
-        expected_extension.exists(),
-        "integration install should write local files without a server"
+        !expected_extension.exists(),
+        "herdrd must not write shared agent integration files"
     );
 
-    let integration_status = Command::new(env!("CARGO_BIN_EXE_herdr"))
+    let integration_status = Command::new(env!("CARGO_BIN_EXE_herdrd"))
         .args(["integration", "status"])
+        .env("XDG_CONFIG_HOME", base.join("config"))
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .output()
         .unwrap();
     assert_eq!(integration_status.status.code(), Some(0));
     let status_stdout = String::from_utf8_lossy(&integration_status.stdout);
-    assert!(status_stdout.contains("pi: current (v9)"));
-    assert!(status_stdout.contains("claude: not installed"));
+    assert!(status_stdout.contains("pi: not installed"));
 
-    let integration_uninstall = Command::new(env!("CARGO_BIN_EXE_herdr"))
+    fs::write(&expected_extension, "// pre-existing\n").unwrap();
+    let integration_uninstall = Command::new(env!("CARGO_BIN_EXE_herdrd"))
         .args(["integration", "uninstall", "pi"])
+        .env("XDG_CONFIG_HOME", base.join("config"))
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .output()
         .unwrap();
-    assert_eq!(integration_uninstall.status.code(), Some(0));
+    assert_eq!(integration_uninstall.status.code(), Some(1));
     assert!(
-        !expected_extension.exists(),
-        "integration uninstall should remove local files without a server"
+        expected_extension.exists(),
+        "herdrd must not remove shared agent integration files"
     );
 
     cleanup_test_base(&base);
 }
 
 #[test]
-fn integration_status_outdated_only_prints_action_for_legacy_install() {
+fn integration_status_outdated_only_stays_silent_in_herdrd() {
     let base = unique_test_dir();
     let home_dir = base.join("home");
     let extensions_dir = home_dir.join(".pi/agent/extensions");
     fs::create_dir_all(&extensions_dir).unwrap();
     fs::write(
         extensions_dir.join("herdr-agent-state.ts"),
-        "// legacy herdr integration\n",
+        "// legacy herdrd integration\n",
     )
     .unwrap();
 
     let runtime_dir = base.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
     register_runtime_dir(&runtime_dir);
-    let missing_socket = runtime_dir.join("missing.sock");
+    let missing_socket = base.join("config/herdrd/missing.sock");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_herdr"))
+    let output = Command::new(env!("CARGO_BIN_EXE_herdrd"))
         .args(["integration", "status", "--outdated-only"])
+        .env("XDG_CONFIG_HOME", base.join("config"))
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .output()
@@ -337,9 +345,11 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
 
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("installed herdr integrations need updating"));
-    assert!(stderr.contains("herdr integration install pi"));
+    assert!(
+        output.stderr.is_empty(),
+        "herdrd must not prompt to install shared integrations: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     cleanup_test_base(&base);
 }
@@ -352,10 +362,11 @@ fn integration_status_rejects_unknown_flags() {
     let runtime_dir = base.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
     register_runtime_dir(&runtime_dir);
-    let missing_socket = runtime_dir.join("missing.sock");
+    let missing_socket = base.join("config/herdrd/missing.sock");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_herdr"))
+    let output = Command::new(env!("CARGO_BIN_EXE_herdrd"))
         .args(["integration", "status", "--wat"])
+        .env("XDG_CONFIG_HOME", base.join("config"))
         .env("HERDR_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
         .output()
@@ -371,7 +382,7 @@ fn status_commands_report_client_and_server_versions() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = config_home.join("herdrd").join("herdr.sock");
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -497,7 +508,7 @@ fn status_reports_not_running_when_server_socket_is_missing() {
     let runtime_dir = base.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
     register_runtime_dir(&runtime_dir);
-    let socket_path = runtime_dir.join("missing.sock");
+    let socket_path = base.join("config/herdrd/missing.sock");
 
     let status = run_cli(&socket_path, &["status"]);
     assert!(status.status.success());
@@ -533,8 +544,8 @@ fn server_stop_command_shuts_down_running_server() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let socket_path = config_home.join("herdrd").join("herdr.sock");
+    let client_socket = config_home.join("herdrd").join("herdr-client.sock");
 
     let mut herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -573,8 +584,8 @@ fn server_stop_then_restart_restores_pane_history() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let socket_path = config_home.join("herdrd").join("herdr.sock");
+    let client_socket = config_home.join("herdrd").join("herdr-client.sock");
     let marker = "PERSISTED_HISTORY_AFTER_STOP";
 
     let mut herdr = spawn_herdr_with_pane_history(&config_home, &runtime_dir, &socket_path);
@@ -665,7 +676,7 @@ fn unloaded_session_survives_autosave_and_shutdown_when_recovery_is_blocked() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = config_home.join("herdrd").join("herdr.sock");
     let data_dir = config_home.join(app_dir_name());
     fs::create_dir_all(&data_dir).unwrap();
     let session_path = data_dir.join("session.json");
@@ -702,7 +713,7 @@ fn session_appearing_after_startup_is_preserved_before_autosave() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
+    let socket_path = config_home.join("herdrd").join("herdr.sock");
     let data_dir = config_home.join(app_dir_name());
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -737,8 +748,8 @@ fn server_start_restores_legacy_session_through_api_identity() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("herdr.sock");
-    let client_socket = runtime_dir.join("herdr-client.sock");
+    let socket_path = config_home.join("herdrd").join("herdr.sock");
+    let client_socket = config_home.join("herdrd").join("herdr-client.sock");
     let data_dir = config_home.join(app_dir_name());
     let pion_cwd = base.join("legacy-pion");
     let herdr_cwd = base.join("legacy-herdr");
@@ -829,4 +840,108 @@ fn server_start_restores_legacy_session_through_api_identity() {
     assert_eq!(agents[0]["agent_status"], "working");
 
     cleanup_spawned_herdr(herdr, base);
+}
+
+fn herdrd_with_home(home: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_herdrd"))
+        .args(args)
+        .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("HERDR_SOCKET_PATH")
+        .env_remove("HERDR_CLIENT_SOCKET_PATH")
+        .env_remove("HERDR_CONFIG_PATH")
+        .env_remove("HERDR_SESSION")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn official_herdr_overrides_are_refused_before_any_command_runs() {
+    let base = unique_test_dir();
+    let home = base.join("home");
+    let official = home.join(".config/herdr");
+    fs::create_dir_all(&official).unwrap();
+    fs::create_dir_all(home.join(".config/herdrd")).unwrap();
+    std::os::unix::fs::symlink(&official, home.join(".config/herdrd/escape")).unwrap();
+
+    for (var, value) in [
+        ("HERDR_SOCKET_PATH", official.join("herdr.sock")),
+        (
+            "HERDR_SOCKET_PATH",
+            home.join(".config/herdrd/escape/herdr.sock"),
+        ),
+        (
+            "HERDR_CLIENT_SOCKET_PATH",
+            official.join("herdr-client.sock"),
+        ),
+        ("HERDR_CONFIG_PATH", official.join("config.toml")),
+        ("HERDR_SOCKET_PATH", base.join("elsewhere.sock")),
+        ("HERDR_CONFIG_PATH", base.join("elsewhere.toml")),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_herdrd"))
+            .args(["server", "stop"])
+            .env("HOME", &home)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env(var, &value)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{var}={}", value.display());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("refusing to start"), "{stderr}");
+        assert!(
+            stderr.contains("outside the herdrd config root"),
+            "{stderr}"
+        );
+    }
+
+    let accepted = Command::new(env!("CARGO_BIN_EXE_herdrd"))
+        .args(["server", "stop"])
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env("HERDR_SOCKET_PATH", home.join(".config/herdrd/herdr.sock"))
+        .output()
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&accepted.stderr).contains("refusing to start"),
+        "a socket inside the fork root must pass the guard"
+    );
+
+    let home_help = herdrd_with_home(&home, &["--help"]);
+    assert!(home_help.status.success());
+    let help = String::from_utf8_lossy(&home_help.stdout);
+    assert!(help.contains("Usage: herdrd"));
+    assert!(help.contains(".config/herdrd"));
+    let version = herdrd_with_home(&home, &["--version"]);
+    assert!(String::from_utf8_lossy(&version.stdout).starts_with("herdrd "));
+
+    cleanup_test_base(&base);
+}
+
+#[test]
+fn official_update_paths_are_disabled() {
+    let base = unique_test_dir();
+    let home = base.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    for args in [
+        &["update"][..],
+        &["channel", "set", "preview"][..],
+        &["server", "update-agent-manifests"][..],
+    ] {
+        let output = herdrd_with_home(&home, args);
+        assert_ne!(output.status.code(), Some(0), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("does not use the official Herdr update channel"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(
+        !home.join(".config").exists(),
+        "refused update commands must not write config"
+    );
+
+    cleanup_test_base(&base);
 }

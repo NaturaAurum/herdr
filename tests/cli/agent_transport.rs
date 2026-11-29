@@ -3,8 +3,8 @@ use super::harness::*;
 #[test]
 fn agent_start_waits_through_unknown_then_rejects_blocked() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    fs::create_dir_all(base.join("herdrd")).unwrap();
+    let socket_path = base.join("herdrd").join("herdr.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {
@@ -119,8 +119,8 @@ fn agent_start_waits_through_unknown_then_rejects_blocked() {
 #[test]
 fn agent_start_does_not_retry_after_the_target_terminal_changes() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    fs::create_dir_all(base.join("herdrd")).unwrap();
+    let socket_path = base.join("herdrd").join("herdr.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {
@@ -219,8 +219,8 @@ fn agent_start_does_not_retry_after_the_target_terminal_changes() {
 #[test]
 fn prompt_wait_is_sent_as_one_agent_request() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("herdr.sock");
+    fs::create_dir_all(base.join("herdrd")).unwrap();
+    let socket_path = base.join("herdrd").join("herdr.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let server = thread::spawn(move || {

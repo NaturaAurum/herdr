@@ -1632,7 +1632,8 @@ mod tests {
             .flat_map(|record| translator.translate(record))
             .collect::<Vec<_>>();
         let mut shell = crate::client::shell::ClientShellState::new(
-            crate::client::shell::ClientShellConfig::from_config(&crate::config::Config::default()),
+            crate::client::shell::ClientShellConfig::from_config(&crate::config::Config::default())
+                .without_inspector_chrome(),
         );
         let outcome = shell.handle_client_events(&events);
         assert_eq!(

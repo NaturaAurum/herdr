@@ -2746,6 +2746,7 @@ mod tests {
                     repo_name: "other".into(),
                     repo_root: "/other/repo".into(),
                     is_linked_worktree: false,
+                    worktree_parent_branch: None,
                 }),
             }],
         );

@@ -36,6 +36,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
             custom_label: false,
             branch: Some("main".into()),
             git_ahead_behind: None,
+            worktree_parent_id: None,
             tokens: Vec::new(),
             worktree: None,
             focused: true,
@@ -262,3 +263,4 @@ mod mobile;
 mod mouse_selection;
 mod popup_focus_projection;
 mod startup_overlays;
+mod tree_folds;

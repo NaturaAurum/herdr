@@ -1,8 +1,9 @@
 use super::*;
+use crate::client::endpoint::ProfileId;
 
 #[test]
 fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
-    let config = ClientShellConfig::from_config(&Config::default());
+    let config = ClientShellConfig::from_config(&Config::default()).without_inspector_chrome();
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -51,7 +52,9 @@ fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
 
 #[test]
 fn collapsed_workspace_jitter_remains_a_click() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.sidebar_collapsed = true;
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -91,7 +94,7 @@ fn collapsed_workspace_jitter_remains_a_click() {
 
 #[test]
 fn grouped_worktrees_render_parent_branch_and_indented_child() {
-    let config = ClientShellConfig::from_config(&Config::default());
+    let config = ClientShellConfig::from_config(&Config::default()).without_inspector_chrome();
     let mut state = ClientShellState::new(config);
     let mut snapshot = snapshot();
     snapshot.workspaces[0].worktree = Some(ClientShellWorktree {
@@ -108,6 +111,7 @@ fn grouped_worktrees_render_parent_branch_and_indented_child() {
         custom_label: false,
         branch: Some("worktree/feature".into()),
         git_ahead_behind: None,
+        worktree_parent_id: None,
         tokens: Vec::new(),
         worktree: Some(ClientShellWorktree {
             key: "repo".into(),
@@ -194,7 +198,9 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
             projected.workspaces.push(child);
         }
 
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ClientShellState::new(
+            ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+        );
         state.set_snapshot(Box::new(projected));
         state.set_pane_surface(surface());
         for collapsed in [false, true] {
@@ -300,7 +306,9 @@ fn workspace_click_waits_for_release_and_drag_reorders_by_stable_id() {
         workspace.focused = false;
         projected.workspaces.push(workspace);
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.compose(106, 24).expect("three workspaces");
@@ -392,7 +400,9 @@ fn duplicate_repo_parent_drag_does_not_target_its_own_move_block() {
     duplicate.workspace_id = "ws_duplicate".into();
     duplicate.focused = false;
     projected.workspaces.extend([other, duplicate]);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state
@@ -455,7 +465,9 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     other.worktree = None;
     projected.workspaces.extend([child, other]);
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.compose(106, 24).expect("worktree workspaces");
@@ -515,7 +527,9 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     duplicate.workspace_id = "ws_duplicate".into();
     duplicate.focused = false;
     projected.workspaces.push(duplicate);
-    state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state
@@ -600,7 +614,9 @@ fn pane_cycle_last_and_agent_actions_resolve_to_stable_pane_ids() {
             focused: false,
         },
     ];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(initial.clone()));
 
     let mut cycle = ClientShellInput::default();
@@ -707,7 +723,8 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
             ],
         ],
     );
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome());
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
 
@@ -812,7 +829,9 @@ fn muted_agent_sidebar_rows_do_not_stack_terminal_faint() {
         tokens: Vec::new(),
         focused: true,
     }];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     let frame = state.compose(106, 30).expect("agent sidebar frame");
@@ -838,7 +857,8 @@ fn workspace_state_text_does_not_stack_terminal_faint() {
         vec![SpaceSidebarToken::StateIcon, SpaceSidebarToken::Workspace],
         vec![SpaceSidebarToken::StateText],
     ];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome());
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let frame = state.compose(106, 30).expect("workspace sidebar frame");
@@ -914,7 +934,9 @@ fn active_agent_view_controls_sidebar_order_and_focus_indices() {
     ];
     projected.agent_view_label = Some("review".into());
     projected.agent_order = vec!["pane_2".into(), "pane_3".into()];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("filtered agent sidebar");
@@ -985,8 +1007,9 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
         tokens: Vec::new(),
         focused: true,
     });
-    let config =
-        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+    let config = ClientShellConfig::from_config(&Config::default())
+        .without_inspector_chrome()
+        .with_preferences_path(path.clone());
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
@@ -1005,8 +1028,9 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
         crate::config::AgentPanelSortConfig::Priority
     );
     assert!(click.actions.is_empty());
-    let reloaded_config =
-        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+    let reloaded_config = ClientShellConfig::from_config(&Config::default())
+        .without_inspector_chrome()
+        .with_preferences_path(path.clone());
     let reloaded = ClientShellState::new(reloaded_config);
     assert_eq!(
         reloaded.config.agent_panel_sort,
@@ -1025,7 +1049,9 @@ fn workspace_actions_preserve_selected_target_and_client_confirmation() {
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(snapshot));
     state.mode = ClientShellMode::Navigate;
     state.navigate_workspace_id = state.navigation_target(&ClientEndpointId::Local, "ws_2");
@@ -1090,7 +1116,9 @@ fn desktop_workspace_navigation_reveals_overflowing_selection() {
         workspace.focused = false;
         projected.workspaces.push(workspace);
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.mode = ClientShellMode::Navigate;
@@ -1121,7 +1149,8 @@ fn desktop_workspace_navigation_reveals_overflowing_selection() {
 fn named_workspace_overlay_targets_projected_source_workspace() {
     let mut config = Config::default();
     config.ui.prompt_new_workspace_name = true;
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state =
+        ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome());
     state.set_snapshot(Box::new(snapshot()));
     let mut open = ClientShellInput::default();
     state.record_binding(
@@ -1161,7 +1190,9 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(snapshot));
     state.set_pane_surface(surface());
 
@@ -1216,7 +1247,9 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
 
 #[test]
 fn worktree_create_previews_the_endpoint_owned_checkout_path() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut prepare = ClientShellInput::default();
@@ -1279,7 +1312,9 @@ fn worktree_create_previews_the_endpoint_owned_checkout_path() {
 
 #[test]
 fn unavailable_worktree_create_does_not_wedge_the_overlay() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut prepare = ClientShellInput::default();
@@ -1309,7 +1344,9 @@ fn unavailable_worktree_create_does_not_wedge_the_overlay() {
 
 #[test]
 fn worktree_action_errors_expire_without_more_input() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
 
@@ -1340,7 +1377,9 @@ fn worktree_action_errors_expire_without_more_input() {
 
 #[test]
 fn worktree_prepare_rejection_notice_expires() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut prepare = ClientShellInput::default();
@@ -1374,7 +1413,9 @@ fn worktree_prepare_rejection_notice_expires() {
 
 #[test]
 fn worktree_open_filters_and_clicks_a_stable_public_entry() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut prepare = ClientShellInput::default();
@@ -1436,7 +1477,9 @@ fn worktree_remove_escalates_recoverable_failure_to_force_confirmation() {
             label: "repo".into(),
             is_linked_worktree: true,
         });
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ClientShellState::new(
+            ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+        );
         state.set_snapshot(Box::new(snapshot));
         state.set_pane_surface(surface());
         let mut prepare = ClientShellInput::default();
@@ -1529,7 +1572,7 @@ fn worktree_remove_escalates_recoverable_failure_to_force_confirmation() {
 
 #[test]
 fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
-    let mut config = ClientShellConfig::from_config(&Config::default());
+    let mut config = ClientShellConfig::from_config(&Config::default()).without_inspector_chrome();
     config.toast_delivery = crate::config::ToastDelivery::Herdr;
     config.toast_delay_seconds = 0;
     let mut state = ClientShellState::new(config);
@@ -1681,4 +1724,226 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     assert!(repaint);
     assert!(state.visible_notification.is_none());
     assert_eq!(state.pending_notifications.len(), 1);
+}
+
+/// Workspace `(id, parent)` pairs after the default `ws_1`, and `(pane, workspace, name,
+/// status, seq)` agents in server order.
+fn grouped_agents_snapshot(
+    workspaces: &[(&str, Option<&str>)],
+    agents: &[(&str, &str, &str, AgentStatus, u64)],
+) -> ClientShellSnapshot {
+    let mut projected = snapshot();
+    let base = projected.workspaces[0].clone();
+    for (index, (id, parent)) in workspaces.iter().enumerate() {
+        projected.workspaces.push(ClientShellWorkspace {
+            workspace_id: (*id).into(),
+            number: index + 2,
+            label: format!("title-{id}"),
+            focused: false,
+            worktree_parent_id: parent.map(Into::into),
+            ..base.clone()
+        });
+    }
+    projected.agents = agents
+        .iter()
+        .map(|(pane, workspace, name, status, seq)| ClientShellAgent {
+            pane_id: (*pane).into(),
+            workspace_id: (*workspace).into(),
+            tab_id: "tab_1".into(),
+            name: Some((*name).into()),
+            display_agent: None,
+            agent: Some("pi".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: *status,
+            state_change_seq: *seq,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: false,
+        })
+        .collect();
+    projected
+}
+
+fn frame_lines(frame: &FrameData) -> Vec<String> {
+    frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+fn agent_state(sort: crate::config::AgentPanelSortConfig) -> ClientShellState {
+    let mut config = Config::default();
+    config.ui.agent_panel_sort = sort;
+    config.ui.sidebar.agents.rows = vec![vec![crate::config::AgentSidebarToken::Agent]];
+    ClientShellState::new(ClientShellConfig::from_config(&config).without_inspector_chrome())
+}
+
+fn agent_sidebar_lines(
+    snapshot: ClientShellSnapshot,
+    sort: crate::config::AgentPanelSortConfig,
+) -> (ClientShellState, Vec<String>) {
+    let mut state = agent_state(sort);
+    state.set_snapshot(Box::new(snapshot));
+    state.set_pane_surface(surface());
+    let lines = frame_lines(&state.compose(106, 30).expect("agent sidebar frame"));
+    (state, lines)
+}
+
+/// (line, char column) of the first line containing `needle` at or after `from`.
+fn find(lines: &[String], from: usize, needle: &str) -> (usize, usize) {
+    lines
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find_map(|(y, line)| Some((y, line[..line.find(needle)?].chars().count())))
+        .unwrap_or_else(|| panic!("{needle} missing in {lines:#?}"))
+}
+
+fn agent_panel_start(lines: &[String]) -> usize {
+    lines
+        .iter()
+        .position(|line| line.contains(" agents"))
+        .expect("agents panel")
+}
+
+fn hit_ids(state: &ClientShellState) -> Vec<&str> {
+    state
+        .hits
+        .agents
+        .iter()
+        .map(|(_, id)| id.as_str())
+        .collect()
+}
+
+const SPACES: crate::config::AgentPanelSortConfig = crate::config::AgentPanelSortConfig::Spaces;
+
+#[test]
+fn spaces_sort_groups_worktree_agents_under_parent_once() {
+    let snapshot = grouped_agents_snapshot(
+        &[("ws_2", None), ("ws_3", Some("ws_1"))],
+        &[
+            ("pane_a", "ws_2", "other agent", AgentStatus::Idle, 1),
+            ("pane_c", "ws_3", "child agent", AgentStatus::Working, 2),
+            ("pane_p", "ws_1", "parent agent", AgentStatus::Done, 3),
+        ],
+    );
+    let (mut state, lines) = agent_sidebar_lines(snapshot, SPACES);
+    let (parent_y, parent_x) = find(&lines, 0, "parent agent");
+    assert_eq!(find(&lines, 0, "child agent"), (parent_y + 1, parent_x + 2));
+    assert_eq!(find(&lines, 0, "other agent"), (parent_y + 2, parent_x));
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains("parent agent"))
+            .count(),
+        1
+    );
+    assert_eq!(hit_ids(&state), ["pane_p", "pane_c", "pane_a"]);
+
+    let mut input = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::FocusAgent(1)),
+        &mut input,
+    );
+    let [ClientShellAction::Endpoint { request, .. }] = &input.actions[..] else {
+        panic!("agent focus should use endpoint API");
+    };
+    assert!(matches!(
+        &request.method,
+        crate::api::schema::Method::PaneFocus(target) if target.pane_id == "pane_c"
+    ));
+}
+
+#[test]
+fn agentless_parents_get_muted_noninteractive_headings_above_their_descendants() {
+    // ws_1 -> ws_3 -> ws_4 chain, all but ws_4 agentless; ws_5 is an empty group.
+    let snapshot = grouped_agents_snapshot(
+        &[
+            ("ws_2", None),
+            ("ws_3", Some("ws_1")),
+            ("ws_4", Some("ws_3")),
+            ("ws_5", Some("ws_2")),
+        ],
+        &[("pane_c", "ws_4", "deep agent", AgentStatus::Working, 2)],
+    );
+    let (state, lines) = agent_sidebar_lines(snapshot, SPACES);
+    let start = agent_panel_start(&lines);
+    let (root_y, root_x) = find(&lines, start, "client-shell");
+    assert_eq!(find(&lines, start, "title-ws_3"), (root_y + 1, root_x + 2));
+    assert_eq!(find(&lines, start, "deep agent"), (root_y + 2, root_x + 4));
+    assert!(!lines[start..]
+        .iter()
+        .any(|line| line.contains("title-ws_2")));
+    assert_eq!(hit_ids(&state), ["pane_c"]);
+}
+
+#[test]
+fn priority_sort_ignores_worktree_parent() {
+    let snapshot = grouped_agents_snapshot(
+        &[("ws_2", None), ("ws_3", Some("ws_1"))],
+        &[
+            ("pane_a", "ws_2", "other agent", AgentStatus::Idle, 1),
+            ("pane_c", "ws_3", "child agent", AgentStatus::Blocked, 2),
+            ("pane_p", "ws_1", "parent agent", AgentStatus::Working, 3),
+        ],
+    );
+    let (state, lines) =
+        agent_sidebar_lines(snapshot, crate::config::AgentPanelSortConfig::Priority);
+    assert_eq!(hit_ids(&state), ["pane_c", "pane_p", "pane_a"]);
+    assert_eq!(
+        find(&lines, 0, "child agent").1,
+        find(&lines, 0, "other agent").1
+    );
+}
+
+#[test]
+fn spaces_sort_survives_parent_cycles_in_untrusted_snapshots() {
+    let snapshot = grouped_agents_snapshot(
+        &[("ws_2", Some("ws_1"))],
+        &[("pane_a", "ws_2", "a agent", AgentStatus::Idle, 1)],
+    );
+    let mut snapshot = snapshot;
+    snapshot.workspaces[0].worktree_parent_id = Some("ws_2".into());
+    let (state, _) = agent_sidebar_lines(snapshot, SPACES);
+    assert_eq!(hit_ids(&state), ["pane_a"]);
+}
+
+#[test]
+fn multi_endpoint_spaces_sort_groups_each_endpoint() {
+    let mut state = agent_state(SPACES);
+    let profile = SavedSshEndpoint {
+        id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        label: "Build".into(),
+        target: "dev@build.example".into(),
+        session: "agents".into(),
+        enabled: true,
+    };
+    let remote_id = ClientEndpointId::Ssh(profile.id.clone());
+    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_status(&remote_id, ClientEndpointStatus::Online);
+    let build = || {
+        grouped_agents_snapshot(
+            &[("ws_3", Some("ws_1"))],
+            &[
+                ("pane_c", "ws_3", "child agent", AgentStatus::Working, 2),
+                ("pane_p", "ws_1", "parent agent", AgentStatus::Done, 3),
+            ],
+        )
+    };
+    state.set_snapshot(Box::new(build()));
+    state.set_pane_surface(surface());
+    let mut remote = build();
+    remote.boot_id = "remote-boot".into();
+    state.set_endpoint_snapshot(&remote_id, Box::new(remote));
+    let lines = frame_lines(&state.compose(106, 40).expect("combined frame"));
+    let (parent_y, parent_x) = find(&lines, 0, "parent agent");
+    assert_eq!(find(&lines, 0, "child agent"), (parent_y + 1, parent_x + 2));
+    assert_eq!(state.hits.endpoint_agents.len(), 4);
 }

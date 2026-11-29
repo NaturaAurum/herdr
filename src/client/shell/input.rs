@@ -120,6 +120,7 @@ impl ClientShellState {
             || key.kind != KeyEventKind::Press
             || self.mode != ClientShellMode::Terminal
             || self.overlay.is_some()
+            || self.inspector.focused
         {
             return None;
         }
@@ -272,7 +273,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
-                        } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
+                        } else if self.overlay.is_none()
+                            && self.mode == ClientShellMode::Terminal
+                            && !self.inspector.focused
+                        {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::TextCommit(text),
                                 &mut outcome,
@@ -305,7 +309,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
-                        } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
+                        } else if self.overlay.is_none()
+                            && self.mode == ClientShellMode::Terminal
+                            && !self.inspector.focused
+                        {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::Paste(text),
                                 &mut outcome,
@@ -663,6 +670,15 @@ impl ClientShellState {
             outcome.repaint = true;
         }
 
+        if self.mode == ClientShellMode::Terminal && self.inspector.focused {
+            if self.config.keybinds.matches_prefix(key) {
+                self.inspector.focused = false;
+            } else {
+                self.handle_inspector_key(key, outcome);
+                return None;
+            }
+        }
+
         match self.mode {
             ClientShellMode::Terminal => {
                 if let Some(binding) =
@@ -702,6 +718,15 @@ impl ClientShellState {
                     self.mode = return_mode;
                     outcome.repaint = true;
                     self.record_binding(binding, outcome);
+                    return None;
+                }
+                if self.inspector.layout.footer
+                    && return_mode == ClientShellMode::Terminal
+                    && key.code == KeyCode::Char('i')
+                    && key.modifiers.is_empty()
+                {
+                    self.mode = return_mode;
+                    self.focus_inspector_from_keyboard(outcome);
                     return None;
                 }
                 self.mode = return_mode;
@@ -823,6 +848,19 @@ impl ClientShellState {
                 );
                 outcome.repaint = true;
             }
+            return;
+        }
+
+        // Keyboard folding of the highlighted workspace: Space toggles its Spaces node,
+        // Shift+Left / Shift+Right collapse / expand its Agents node.
+        let fold = match (code, modifiers) {
+            (KeyCode::Char(' '), m) if m.is_empty() => Some((false, None)),
+            (KeyCode::Left, m) if m == KeyModifiers::SHIFT => Some((true, Some(true))),
+            (KeyCode::Right, m) if m == KeyModifiers::SHIFT => Some((true, Some(false))),
+            _ => None,
+        };
+        if let Some((agents, collapse)) = fold {
+            self.fold_navigation_selection(agents, collapse, outcome);
             return;
         }
 
@@ -994,6 +1032,7 @@ impl ClientShellState {
                     &self.endpoints,
                     &self.active_endpoint_id,
                     self.config.agent_panel_sort,
+                    self.agent_folds(),
                 )
                 .get(*index)
                 .is_some()

@@ -562,7 +562,8 @@ async fn two_headless_servers_drive_atomic_endpoint_handoff() {
     };
     let target_id = ClientEndpointId::Ssh(profile.id.clone());
     let mut shell = crate::client::ClientShellState::new(
-        crate::client::ClientShellConfig::from_config(&crate::config::Config::default()),
+        crate::client::ClientShellConfig::from_config(&crate::config::Config::default())
+            .without_inspector_chrome(),
     );
     shell.set_endpoint_catalog(&[profile]);
     shell.set_snapshot(source_snapshot);

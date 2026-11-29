@@ -1,7 +1,9 @@
 use super::*;
 
 fn hover_state() -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
+    );
     state.set_snapshot(Box::new(snapshot()));
     state.set_endpoint_methods(Some(vec!["pane.link.resolve".into()]));
     state.set_pane_surface(surface());

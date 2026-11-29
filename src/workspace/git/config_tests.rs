@@ -776,3 +776,27 @@ fn git_status_fingerprint_honors_negative_fetch_refspec() {
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn herdr_parent_follows_local_git_config_semantics() {
+    let root = temp_test_dir("herdr-parent");
+    write_fake_tracked_repo(&root);
+    std::fs::write(
+        root.join(".git/extra.cfg"),
+        "[BRANCH \"feat/\\\"q\\\"\"]\n\tHERDR-PARENT = \"trunk # x\" ; c\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".git/config"),
+        "[branch \"main\"]\n\therdr-parent = lead\n[branch \"other\"]\n\therdr-parent = nope\n[include]\n\tpath = extra.cfg\n",
+    )
+    .unwrap();
+    let info = git_worktree_info(&root).unwrap();
+    assert_eq!(read_herdr_parent(&info, "main").as_deref(), Some("lead"));
+    assert_eq!(
+        read_herdr_parent(&info, "feat/\"q\"").as_deref(),
+        Some("trunk # x")
+    );
+    assert_eq!(read_herdr_parent(&info, "none"), None);
+    std::fs::remove_dir_all(root).unwrap();
+}
