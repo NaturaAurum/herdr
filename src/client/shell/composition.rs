@@ -251,6 +251,27 @@ impl ClientShellState {
             &context,
             &mut self.hits.inspector,
         );
+        let previews = [
+            match &self.chrome_drag {
+                Some(ClientChromeDrag::SidebarWidth { preview }) => {
+                    Some((self.hits.sidebar_divider, preview.saturating_sub(1)))
+                }
+                _ => None,
+            },
+            self.inspector
+                .dragging
+                .map(|width| (self.hits.inspector.divider, cols.saturating_sub(width))),
+        ];
+        for (divider, column) in previews.into_iter().flatten() {
+            if divider.is_empty() || column >= cols {
+                continue;
+            }
+            for y in divider.y..divider.bottom() {
+                buffer[(column, y)]
+                    .set_symbol("┃")
+                    .set_style(ratatui::style::Style::default().fg(self.config.palette.accent));
+            }
+        }
         self.hits.panes = surface
             .panes
             .iter()

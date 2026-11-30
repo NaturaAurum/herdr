@@ -198,7 +198,7 @@ fn focused_workspace_change_reveals_new_workspace_in_full_sidebar() {
 }
 
 #[test]
-fn client_owned_sidebar_dividers_resize_live() {
+fn client_owned_sidebar_dividers_preview_then_resize_once() {
     let mut state = ClientShellState::new(
         ClientShellConfig::from_config(&Config::default()).without_inspector_chrome(),
     );
@@ -224,66 +224,59 @@ fn client_owned_sidebar_dividers_resize_live() {
         row: width_divider.y + 2,
         modifiers: KeyModifiers::empty(),
     })]);
-    let resize =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Drag(MouseButton::Left),
-            column: 31,
-            row: width_divider.y + 2,
+    let row = width_divider.y + 2;
+    let mouse = |kind, column| {
+        RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row,
             modifiers: KeyModifiers::empty(),
-        })]);
-    assert_eq!(state.sidebar_width, 32);
+        })
+    };
+    let original_width = state.sidebar_width;
+    for column in [29, 31, 40, 33, 32] {
+        let moved =
+            state.handle_raw_events(vec![mouse(MouseEventKind::Drag(MouseButton::Left), column)]);
+        assert!(moved.repaint);
+        assert!(!moved.resize, "moves only preview the divider");
+        assert_eq!(state.sidebar_width, original_width);
+        assert!(state.pane_surface_resize_target.is_none());
+        assert!(
+            !state.hits.panes.is_empty(),
+            "input stays routable during the drag"
+        );
+    }
+    state.compose(106, 30).expect("divider preview");
+    assert_eq!(state.hits.sidebar_divider.x, original_width - 1);
+    let release = state.handle_raw_events(vec![mouse(MouseEventKind::Up(MouseButton::Left), 31)]);
+    assert!(state.chrome_drag.is_none());
+    assert_eq!(state.sidebar_width, 32, "release coordinate wins");
     assert!(state.sidebar_width_manual);
-    assert!(resize.repaint);
-    assert!(resize.resize);
+    assert!(release.resize);
+    assert!(state.pane_surface_resize_target.is_some());
     let waiting_frame = state.compose(106, 30).expect("waiting for resized surface");
     let waiting_text: String = waiting_frame
         .cells
         .iter()
         .map(|cell| cell.symbol.as_str())
         .collect();
-    assert!(
-        waiting_text.contains(" spaces"),
-        "local sidebar must keep spaces while resizing: {waiting_text}"
-    );
-    assert!(!waiting_text.contains(" machines"));
-    assert!(!waiting_text.contains("Select a connected machine"));
-    assert!(!waiting_text.contains("LIVE"));
-    assert!(waiting_frame.cursor.is_none());
-    assert!(state.pane_surface.is_none());
+    assert!(waiting_text.contains(" spaces"));
+    assert!(waiting_text.contains("LIVE"), "keep the last pane contents");
     assert!(state.hits.panes.is_empty());
-    assert!(state.hits.pane_splits.is_empty());
-    assert!(state.hits.machines.is_empty());
     assert_eq!(state.hits.sidebar_divider.x, 31);
-    assert_eq!(state.hits.workspaces[0].workspace_id, "ws_1");
 
-    let next_resize =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Drag(MouseButton::Left),
-            column: 32,
-            row: width_divider.y + 2,
-            modifiers: KeyModifiers::empty(),
-        })]);
-    assert!(next_resize.resize);
-    state.compose(106, 30).expect("continued resize");
-    assert_eq!(state.hits.sidebar_divider.x, 32);
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Up(MouseButton::Left),
-        column: 32,
-        row: width_divider.y + 2,
-        modifiers: KeyModifiers::empty(),
-    })]);
-    assert!(state.chrome_drag.is_none());
-
-    state.set_pane_surface(surface());
-    let recovered_frame = state.compose(106, 30).expect("resized sidebar");
-    let recovered_text: String = recovered_frame
-        .cells
-        .iter()
-        .map(|cell| cell.symbol.as_str())
-        .collect();
-    assert!(recovered_text.contains(" spaces"));
-    assert!(recovered_text.contains("LIVE"));
+    let size = state.surface_size(106, 30);
+    let mut resized = surface();
+    resized.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+        &Buffer::empty(Rect::new(0, 0, size.cols, size.rows)),
+        None,
+        &[],
+    );
+    state.set_pane_surface(resized);
+    assert!(state.pane_surface_resize_target.is_none());
+    state.compose(106, 30).expect("resized sidebar");
     assert!(!state.hits.panes.is_empty());
+
     let section_divider = state.hits.sidebar_section_divider;
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -675,4 +668,63 @@ fn tab_bar_appearing_during_inspector_resize_restores_pane_input() {
         "LIVE"
     );
     assert!(!state.hits.panes.is_empty());
+}
+
+#[test]
+fn inspector_divider_previews_then_resizes_once_on_release() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface_for(&state, 140, 30, 1));
+    let mut open = ClientShellInput::default();
+    state.focus_inspector_from_keyboard(&mut open);
+    state.set_pane_surface(surface_for(&state, 140, 30, 2));
+    state.compose(140, 30).expect("open inspector");
+    let divider = state.hits.inspector.divider;
+    assert!(!divider.is_empty());
+    let original = state.inspector.width;
+    let mouse = |kind, column| {
+        RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row: divider.y + 2,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        divider.x,
+    )]);
+    for column in [divider.x - 3, divider.x - 7, divider.x - 5] {
+        let moved =
+            state.handle_raw_events(vec![mouse(MouseEventKind::Drag(MouseButton::Left), column)]);
+        assert!(!moved.resize, "moves only preview the divider");
+        assert_eq!(state.inspector.width, original);
+        assert!(state.pane_surface_resize_target.is_none());
+        assert!(!state.hits.panes.is_empty());
+    }
+    let release = state.handle_raw_events(vec![mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        divider.x - 4,
+    )]);
+    assert!(release.resize);
+    assert_eq!(state.inspector.width, original + 4);
+    assert!(state.inspector.width_manual);
+    assert!(state.pane_surface_resize_target.is_some());
+    state.compose(140, 30).expect("waiting frame");
+    assert!(state.hits.panes.is_empty());
+    state.set_pane_surface(surface_for(&state, 140, 30, 3));
+    assert!(state.pane_surface_resize_target.is_none());
+    state.compose(140, 30).expect("restored frame");
+    assert!(!state.hits.panes.is_empty());
+
+    // A lost release cannot keep swallowing drags: the next press starts clean.
+    state.compose(140, 30).expect("frame");
+    let divider = state.hits.inspector.divider;
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        divider.x,
+    )]);
+    assert!(state.inspector.dragging.is_some());
+    state.handle_raw_events(vec![mouse(MouseEventKind::Down(MouseButton::Left), 2)]);
+    assert!(state.inspector.dragging.is_none());
 }

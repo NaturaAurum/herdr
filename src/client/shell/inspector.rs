@@ -327,7 +327,8 @@ pub(super) struct InspectorState {
     /// The last composed layout had room for the panel.
     visible: bool,
     pressed: bool,
-    dragging: bool,
+    /// Previewed width while the divider is dragged. The layout only changes on release.
+    pub(super) dragging: Option<u16>,
     section: InspectorSection,
     pr: Feed<Vec<Line>>,
     diff: Feed<Vec<Line>>,
@@ -360,7 +361,7 @@ impl InspectorState {
             focused: false,
             visible: false,
             pressed: false,
-            dragging: false,
+            dragging: None,
             section,
             pr: Feed::default(),
             diff: Feed::default(),
@@ -585,7 +586,7 @@ impl InspectorState {
         let palette = &config.palette;
         self.visible = !layout.inspector.is_empty();
         if !self.visible {
-            self.dragging = false;
+            self.dragging = None;
             self.focused = false;
         }
         if !layout.footer.is_empty() {
@@ -1198,21 +1199,26 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
-    fn set_inspector_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
-        let Some((cols, _)) = self.last_composed_size else {
+    fn inspector_width_from_column(&self, column: u16) -> Option<u16> {
+        let (cols, _) = self.last_composed_size?;
+        let layout = &self.inspector.layout;
+        Some(
+            cols.saturating_sub(column)
+                .clamp(layout.min_width, layout.max_width),
+        )
+    }
+
+    fn commit_inspector_width(&mut self, column: u16, outcome: &mut ClientShellInput) {
+        let Some(width) = self.inspector_width_from_column(column) else {
             return;
         };
-        let layout = &self.inspector.layout;
-        let width = cols
-            .saturating_sub(column)
-            .clamp(layout.min_width, layout.max_width);
         if self.inspector.width != width {
             self.inspector.width = width;
             self.inspector.width_manual = true;
             self.retain_pane_surface_for_resize();
-            outcome.repaint = true;
             outcome.resize = true;
         }
+        outcome.repaint = true;
     }
 
     /// Consumes mouse input over the footer and panel. Everything else passes through, and
@@ -1223,6 +1229,8 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) -> bool {
         if !self.inspector.layout.footer || self.overlay.is_some() {
+            self.inspector.pressed = false;
+            self.inspector.dragging = None;
             return false;
         }
         let point = (mouse.column, mouse.row);
@@ -1231,9 +1239,13 @@ impl ClientShellState {
         let on_chrome = on_panel || super::contains(hits.footer, point);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                // A lost release must not keep swallowing later drags.
+                self.inspector.pressed = false;
+                self.inspector.dragging = None;
                 if super::contains(hits.divider, point) {
                     self.inspector.pressed = true;
-                    self.inspector.dragging = true;
+                    self.inspector.dragging = self.inspector_width_from_column(mouse.column);
+                    outcome.repaint = true;
                     return true;
                 }
                 let action = hits
@@ -1259,14 +1271,16 @@ impl ClientShellState {
                 false
             }
             MouseEventKind::Drag(MouseButton::Left) if self.inspector.pressed => {
-                if self.inspector.dragging {
-                    self.set_inspector_width_from_column(mouse.column, outcome);
+                if self.inspector.dragging.is_some() {
+                    self.inspector.dragging = self.inspector_width_from_column(mouse.column);
+                    outcome.repaint = true;
                 }
                 true
             }
             MouseEventKind::Up(MouseButton::Left) if self.inspector.pressed => {
                 self.inspector.pressed = false;
-                if std::mem::take(&mut self.inspector.dragging) {
+                if std::mem::take(&mut self.inspector.dragging).is_some() {
+                    self.commit_inspector_width(mouse.column, outcome);
                     self.persist_chrome_preferences(outcome);
                 }
                 true

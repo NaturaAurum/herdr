@@ -193,7 +193,9 @@ pub(super) struct ClientTabPress {
 }
 
 pub(super) enum ClientChromeDrag {
-    SidebarWidth,
+    SidebarWidth {
+        preview: u16,
+    },
     SidebarSection,
     WorkspaceScrollbar {
         grab_row_offset: u16,

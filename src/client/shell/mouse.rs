@@ -5,20 +5,25 @@ const SELECTION_AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::
 const SELECTION_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl ClientShellState {
-    fn set_sidebar_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
+    fn sidebar_width_from_column(&self, column: u16) -> u16 {
         let (min, max) = crate::config::validated_sidebar_bounds(
             self.config.sidebar_min_width,
             self.config.sidebar_max_width,
         )
         .unwrap_or((18, 36));
-        let width = column.saturating_add(1).clamp(min, max);
+        column.saturating_add(1).clamp(min, max)
+    }
+
+    /// Applies the released width once. Moves only preview the divider, so a drag never
+    /// floods the server with resizes or leaves input gated on a stale surface.
+    fn commit_sidebar_width(&mut self, width: u16, outcome: &mut ClientShellInput) {
         if self.sidebar_width != width {
             self.sidebar_width = width;
             self.sidebar_width_manual = true;
-            self.invalidate_pane_surface();
-            outcome.repaint = true;
+            self.retain_pane_surface_for_resize();
             outcome.resize = true;
         }
+        outcome.repaint = true;
     }
 
     fn set_sidebar_section_from_row(&mut self, row: u16, outcome: &mut ClientShellInput) {
@@ -1025,8 +1030,10 @@ impl ClientShellState {
         }
         if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
             match self.chrome_drag.as_ref() {
-                Some(ClientChromeDrag::SidebarWidth) => {
-                    self.set_sidebar_width_from_column(mouse.column, outcome);
+                Some(ClientChromeDrag::SidebarWidth { .. }) => {
+                    let preview = self.sidebar_width_from_column(mouse.column);
+                    self.chrome_drag = Some(ClientChromeDrag::SidebarWidth { preview });
+                    outcome.repaint = true;
                     return;
                 }
                 Some(ClientChromeDrag::SidebarSection) => {
@@ -1360,7 +1367,12 @@ impl ClientShellState {
                             );
                         }
                     }
-                    ClientChromeDrag::SidebarWidth | ClientChromeDrag::SidebarSection => {
+                    ClientChromeDrag::SidebarWidth { .. } => {
+                        let width = self.sidebar_width_from_column(mouse.column);
+                        self.commit_sidebar_width(width, outcome);
+                        self.persist_chrome_preferences(outcome);
+                    }
+                    ClientChromeDrag::SidebarSection => {
                         self.persist_chrome_preferences(outcome);
                     }
                     ClientChromeDrag::WorkspaceScrollbar { .. }
@@ -1962,13 +1974,14 @@ impl ClientShellState {
                     if double_click {
                         self.sidebar_width = self.config.sidebar_width;
                         self.sidebar_width_manual = false;
-                        self.invalidate_pane_surface();
+                        self.retain_pane_surface_for_resize();
                         outcome.repaint = true;
                         outcome.resize = true;
                         self.persist_chrome_preferences(outcome);
                     } else {
-                        self.chrome_drag = Some(ClientChromeDrag::SidebarWidth);
-                        self.set_sidebar_width_from_column(mouse.column, outcome);
+                        let preview = self.sidebar_width_from_column(mouse.column);
+                        self.chrome_drag = Some(ClientChromeDrag::SidebarWidth { preview });
+                        outcome.repaint = true;
                     }
                     return;
                 }
