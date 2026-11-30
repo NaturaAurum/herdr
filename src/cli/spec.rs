@@ -256,6 +256,7 @@ fn session_command() -> Command {
     Command::new("session")
         .about("Manage named persistent sessions")
         .subcommand(Command::new("list").about("List sessions").arg(json_flag()))
+        .subcommand(session_import_command())
         .subcommand(
             Command::new("attach")
                 .about("Attach to a session")
@@ -273,6 +274,13 @@ fn session_command() -> Command {
                 .arg(required("name", "NAME"))
                 .arg(json_flag()),
         )
+}
+
+pub(super) fn session_import_command() -> Command {
+    Command::new("import-official")
+        .about("Copy a saved official layout to a new fork session without starting agents")
+        .arg(required("name", "NEW_NAME"))
+        .arg(option("from", "OFFICIAL_SESSION").default_value("default"))
 }
 
 fn integration_command() -> Command {
