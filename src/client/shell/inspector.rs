@@ -779,7 +779,7 @@ impl InspectorState {
             InspectorSection::Usage if self.usage.inflight.is_some() => Some("Refreshing…"),
             InspectorSection::Usage => Some(usage::USAGE_HELP),
             InspectorSection::Pr => Some(github::GH_HELP),
-            InspectorSection::Diff => None,
+            InspectorSection::Diff => Some("j/k move · r refresh · x close"),
         }
         .filter(|_| area.height >= 6);
         let help_height = u16::from(help.is_some());
