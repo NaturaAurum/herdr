@@ -1873,9 +1873,17 @@ fn agentless_parents_get_muted_noninteractive_headings_above_their_descendants()
         ],
         &[("pane_c", "ws_4", "deep agent", AgentStatus::Working, 2)],
     );
-    let (state, lines) = agent_sidebar_lines(snapshot, SPACES);
+    let mut state = agent_state(SPACES);
+    state.set_snapshot(Box::new(snapshot));
+    state.set_pane_surface(surface());
+    let frame = state.compose(106, 30).expect("agent sidebar frame");
+    let lines = frame_lines(&frame);
     let start = agent_panel_start(&lines);
     let (root_y, root_x) = find(&lines, start, "client-shell");
+    let buffer = frame.to_ratatui_buffer().expect("agent sidebar buffer");
+    let heading = &buffer[(root_x as u16, root_y as u16)];
+    assert_eq!(heading.fg, state.config.palette.subtext0);
+    assert!(!heading.modifier.intersects(Modifier::DIM | Modifier::BOLD));
     assert_eq!(find(&lines, start, "title-ws_3"), (root_y + 1, root_x + 2));
     assert_eq!(find(&lines, start, "deep agent"), (root_y + 2, root_x + 4));
     assert!(!lines[start..]

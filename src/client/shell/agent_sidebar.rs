@@ -645,9 +645,7 @@ fn render_agent_row_body(
             rect.y,
             rect.width,
             &format!(" {}{title}", " ".repeat(row.depth * NEST)),
-            Style::default()
-                .fg(palette.overlay0)
-                .add_modifier(Modifier::DIM),
+            Style::default().fg(palette.subtext0),
         );
         return;
     }
