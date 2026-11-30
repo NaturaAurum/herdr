@@ -1013,30 +1013,38 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
-    state.compose(106, 30).expect("agent sidebar frame");
-    let toggle = state.hits.agent_sort_toggle;
-
-    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: toggle.x,
-        row: toggle.y,
-        modifiers: KeyModifiers::empty(),
-    })]);
+    let click_sort = |state: &mut ClientShellState| {
+        state.compose(106, 30).expect("agent sidebar frame");
+        let toggle = state.hits.agent_sort_toggle;
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: toggle.x,
+            row: toggle.y,
+            modifiers: KeyModifiers::empty(),
+        })])
+    };
+    let click = click_sort(&mut state);
 
     assert_eq!(
         state.config.agent_panel_sort,
         crate::config::AgentPanelSortConfig::Priority
     );
     assert!(click.actions.is_empty());
+    assert!(click_sort(&mut state).actions.is_empty());
     let reloaded_config = ClientShellConfig::from_config(&Config::default())
         .without_inspector_chrome()
         .with_preferences_path(path.clone());
     let reloaded = ClientShellState::new(reloaded_config);
     assert_eq!(
         reloaded.config.agent_panel_sort,
-        crate::config::AgentPanelSortConfig::Priority
+        crate::config::AgentPanelSortConfig::RootWorktree
     );
     assert!(reloaded.agent_panel_sort_manual);
+    assert!(click_sort(&mut state).actions.is_empty());
+    assert_eq!(
+        state.config.agent_panel_sort,
+        crate::config::AgentPanelSortConfig::Spaces
+    );
     std::fs::remove_file(path).expect("remove agent sort preferences");
 }
 
@@ -1823,6 +1831,58 @@ fn hit_ids(state: &ClientShellState) -> Vec<&str> {
 }
 
 const SPACES: crate::config::AgentPanelSortConfig = crate::config::AgentPanelSortConfig::Spaces;
+
+#[test]
+fn root_worktree_groups_flatten_descendants_without_changing_focus_targets() {
+    let mut snapshot = grouped_agents_snapshot(
+        &[("other", None), ("child", None), ("leaf", Some("child"))],
+        &[
+            ("p4", "other", "fourth", AgentStatus::Working, 4),
+            ("p3", "leaf", "third", AgentStatus::Blocked, 3),
+            ("p2", "child", "second", AgentStatus::Idle, 2),
+            ("p1", "ws_1", "first", AgentStatus::Done, 1),
+        ],
+    );
+    for index in [0, 2] {
+        snapshot.workspaces[index].worktree = Some(ClientShellWorktree {
+            key: "repo".into(),
+            label: "repo".into(),
+            is_linked_worktree: index == 2,
+        });
+    }
+    snapshot.workspaces[2].branch = Some("fix/a".into());
+    snapshot.workspaces[3].branch = None;
+    snapshot.workspaces[3].label = "fix/b".into();
+    let (mut state, lines) =
+        agent_sidebar_lines(snapshot, crate::config::AgentPanelSortConfig::RootWorktree);
+    let (y, x) = find(&lines, agent_panel_start(&lines), "client-shell");
+    assert_eq!(find(&lines, y, "first"), (y + 1, x + 2));
+    assert!(!lines[y + 1].contains("client-shell"));
+    assert_eq!(find(&lines, y, "second"), (y + 2, x + 2));
+    assert!(lines[y + 2].contains("fix/a"));
+    assert_eq!(find(&lines, y, "third"), (y + 3, x + 2));
+    assert!(lines[y + 3].contains("fix/b"));
+    assert_eq!(find(&lines, y, "title-other"), (y + 4, x));
+    assert_eq!(hit_ids(&state), ["p1", "p2", "p3", "p4"]);
+    let mut input = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::FocusAgent(2)),
+        &mut input,
+    );
+    assert!(
+        matches!(input.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, crate::api::schema::Method::PaneFocus(p) if p.pane_id == "p3"))
+    );
+    let toggle = state.hits.agent_folds[0].0;
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: toggle.x,
+        row: toggle.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    state.compose(106, 30).expect("folded roots");
+    assert_eq!(hit_ids(&state), ["p4"]);
+}
 
 #[test]
 fn spaces_sort_groups_worktree_agents_under_parent_once() {

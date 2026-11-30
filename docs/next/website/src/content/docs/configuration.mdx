@@ -341,6 +341,13 @@ The sidebar is the main Herdr dashboard. Search `ui.` in the [Config reference](
 
 `ui.pane_borders` accepts `"auto"` (the default, borders only for split panes), `"always"` (also frame a single pane), or `"off"`. A single-pane frame requires `ui.pane_outer_borders = true`, because all its edges are outer edges. Existing boolean values remain valid: `true` means `"auto"` and `false` means `"off"`.
 
+Set `agent_panel_sort = "root_worktree"` under `[ui]` to group Agents by the root worktree of each linked-worktree stack instead of by Space. Descendant rows append a muted origin, the Space label or branch, unless it repeats the row's own Space. The default stays `"spaces"`; `"priority"` is unchanged. Clicking the sort control in the Agents panel cycles grouped, priority, roots, then grouped. A click saves the choice as a client preference, and that saved choice takes precedence over `ui.agent_panel_sort` in the config file, including after a reload. The setting only changes how the client presents rows. Runtime ordering, the socket API and the wire protocol stay on Spaces order.
+
+```toml
+[ui]
+agent_panel_sort = "root_worktree"
+```
+
 Set `tab_bar_position = "bottom"` under `[ui]` to place the desktop tab row below the terminal panes. Prefix, Navigate, Copy, and Resize mode bars temporarily replace the bottom tab row while active. The default is `"top"`.
 
 Configure an ordered tmux-style status area at the right edge of the tab row:

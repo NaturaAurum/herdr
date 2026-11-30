@@ -320,22 +320,35 @@ fn bench_snapshot(count: usize) -> ClientShellSnapshot {
     projected
 }
 
-/// `cargo test --release tree_fold_bench -- --ignored --nocapture`
+#[test]
+#[ignore = "timing benchmark; run explicitly in release"]
+fn root_worktree_bench() {
+    profile_agent_groups(crate::config::AgentPanelSortConfig::RootWorktree);
+}
+
 #[test]
 #[ignore = "timing benchmark; run explicitly in release"]
 fn tree_fold_bench() {
+    profile_agent_groups(SPACES);
+}
+
+fn profile_agent_groups(sort: crate::config::AgentPanelSortConfig) {
     const ITERATIONS: u32 = 2_000;
     for count in [1usize, 15] {
         let mut config = Config::default();
-        config.ui.agent_panel_sort = SPACES;
+        config.ui.agent_panel_sort = sort;
         let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
         state.set_snapshot(Box::new(bench_snapshot(count)));
         state.set_pane_surface(surface());
+        let root_fold = agent_sidebar::agent_fold_key_for(&bench_snapshot(count), "ws_1", sort);
         for (label, collapsed) in [
             ("open", Vec::new()),
             (
                 "folded",
-                vec!["spaces:ws_1".to_owned(), "agents:ws_1".to_owned()],
+                ["spaces:ws_1".to_owned()]
+                    .into_iter()
+                    .chain(root_fold)
+                    .collect(),
             ),
         ] {
             state.collapsed_groups = collapsed.into_iter().collect();
@@ -355,7 +368,7 @@ fn tree_fold_bench() {
                 ));
                 std::hint::black_box(agent_sidebar::ordered_agent_pane_ids(
                     &snapshot,
-                    SPACES,
+                    sort,
                     Some(&state.collapsed_groups),
                 ));
             }

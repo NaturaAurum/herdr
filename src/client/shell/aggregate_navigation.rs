@@ -74,11 +74,12 @@ pub(super) struct AggregateAgentRow<'a> {
     pub(super) agent: &'a ClientShellAgent,
     pub(super) recency: u64,
     pub(super) depth: usize,
+    pub(super) origin: Option<&'a str>,
     pub(super) fold: Option<super::agent_sidebar::AgentFold>,
 }
 
 pub(super) enum AggregateItem<'a> {
-    /// Agentless parent heading; interactive only through its disclosure.
+    /// Workspace heading; interactive only through its disclosure.
     Heading {
         endpoint: CachedEndpointSnapshot<'a>,
         heading: super::agent_sidebar::AgentHeading<'a>,
@@ -124,7 +125,7 @@ fn endpoint_items<'a>(
     folds: AgentFolds<'a>,
 ) -> Vec<AggregateItem<'a>> {
     let collapsed = folds.for_endpoint(endpoint.endpoint_id);
-    let agent_item = |agent: &'a ClientShellAgent, depth, fold| {
+    let agent_item = |agent: &'a ClientShellAgent, depth, fold, origin| {
         AggregateItem::Agent(AggregateAgentRow {
             recency: endpoint
                 .agent_recency
@@ -134,11 +135,12 @@ fn endpoint_items<'a>(
             endpoint,
             agent,
             depth,
+            origin,
             fold,
         })
     };
     if group {
-        if let Some(rows) = super::agent_sidebar::grouped_rows(endpoint.snapshot, collapsed) {
+        if let Some(rows) = super::agent_sidebar::grouped_rows(endpoint.snapshot, sort, collapsed) {
             return rows
                 .into_iter()
                 .map(|row| match row {
@@ -146,7 +148,7 @@ fn endpoint_items<'a>(
                         AggregateItem::Heading { endpoint, heading }
                     }
                     super::agent_sidebar::GroupedRow::Agent(item) => {
-                        agent_item(item.agent, item.depth, item.fold)
+                        agent_item(item.agent, item.depth, item.fold, item.origin)
                     }
                 })
                 .collect();
@@ -161,7 +163,7 @@ fn endpoint_items<'a>(
                     .agents
                     .iter()
                     .find(|agent| agent.pane_id == pane_id)?;
-                Some(agent_item(agent, 0, None))
+                Some(agent_item(agent, 0, None, None))
             })
             .collect();
     }
@@ -169,7 +171,7 @@ fn endpoint_items<'a>(
         .snapshot
         .agents
         .iter()
-        .map(|agent| agent_item(agent, 0, None))
+        .map(|agent| agent_item(agent, 0, None, None))
         .collect()
 }
 
@@ -202,7 +204,7 @@ pub(super) fn aggregate_agent_items<'a>(
     });
 
     if let Some(Ok(view)) = active_view {
-        let group = view.is_none() && sort == crate::config::AgentPanelSortConfig::Spaces;
+        let group = view.is_none() && sort != crate::config::AgentPanelSortConfig::Priority;
         let mut rows = cached_endpoint_snapshots(endpoints)
             .flat_map(|endpoint| endpoint_items(endpoint, group, false, sort, folds))
             .collect::<Vec<_>>();
@@ -245,7 +247,7 @@ pub(super) fn aggregate_agent_items<'a>(
     let mut rows = cached_endpoint_snapshots(endpoints)
         .flat_map(|endpoint| {
             let group = endpoint.snapshot.agent_view_label.is_none()
-                && sort == crate::config::AgentPanelSortConfig::Spaces;
+                && sort != crate::config::AgentPanelSortConfig::Priority;
             endpoint_items(endpoint, group, true, sort, folds)
         })
         .collect::<Vec<_>>();
@@ -254,7 +256,6 @@ pub(super) fn aggregate_agent_items<'a>(
 }
 
 fn sort_aggregate_rows(rows: &mut [AggregateItem<'_>], sort: crate::config::AgentPanelSortConfig) {
-    // Priority never groups, so headings only appear under the stable Spaces order.
     if sort == crate::config::AgentPanelSortConfig::Priority {
         rows.sort_by_key(|item| {
             item.agent().map(|row| {

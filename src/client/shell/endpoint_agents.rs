@@ -187,6 +187,7 @@ fn agent_rows(
             row.agent,
             config,
             Some(row.endpoint.label),
+            row.origin,
         ) else {
             continue;
         };

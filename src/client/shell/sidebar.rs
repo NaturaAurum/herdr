@@ -599,6 +599,31 @@ impl SpaceWalk<'_> {
     }
 }
 
+pub(in crate::client::shell) fn workspace_parents(
+    snapshot: &ClientShellSnapshot,
+    index: &HashMap<&str, usize>,
+    primary: impl Fn(&str) -> Option<usize>,
+) -> Vec<Option<usize>> {
+    snapshot
+        .workspaces
+        .iter()
+        .enumerate()
+        .map(|(child, workspace)| {
+            workspace
+                .worktree_parent_id()
+                .and_then(|id| index.get(id).copied())
+                .or_else(|| {
+                    let worktree = workspace
+                        .worktree
+                        .as_ref()
+                        .filter(|w| w.is_linked_worktree)?;
+                    primary(&worktree.key)
+                })
+                .filter(|parent| *parent != child)
+        })
+        .collect()
+}
+
 /// Spaces tree and its fold state. A runtime parent wins; otherwise a linked worktree hangs
 /// under the first primary of its repository, keeping the repository group fallback.
 pub(in crate::client::shell) fn space_projection(
@@ -641,24 +666,7 @@ pub(in crate::client::shell) fn space_projection(
             group_key[*member] = Some(*key);
         }
     }
-    let parents = snapshot
-        .workspaces
-        .iter()
-        .enumerate()
-        .map(|(child, workspace)| {
-            workspace
-                .worktree_parent_id()
-                .and_then(|id| index.get(id).copied())
-                .or_else(|| {
-                    let worktree = workspace
-                        .worktree
-                        .as_ref()
-                        .filter(|worktree| worktree.is_linked_worktree)?;
-                    primaries.get(worktree.key.as_str())?.first().copied()
-                })
-                .filter(|parent| *parent != child)
-        })
-        .collect::<Vec<_>>();
+    let parents = workspace_parents(snapshot, &index, |key| primaries.get(key)?.first().copied());
     let mut children = vec![Vec::new(); count];
     for (child, parent) in parents.iter().enumerate() {
         if let Some(parent) = parent {

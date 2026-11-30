@@ -1063,10 +1063,11 @@
           "key": "ui.agent_panel_sort",
           "type": "enum",
           "default": "\"spaces\"",
-          "description": "Agent sidebar ordering. Saved values are \"spaces\" or \"priority\"; \"workspaces\" is accepted as an alias for \"spaces\".",
+          "description": "Agent sidebar ordering. Saved values are \"spaces\", \"priority\" or \"root_worktree\"; \"workspaces\" is accepted as an alias for \"spaces\". \"root_worktree\" groups agents under their root worktree.",
           "values": [
             "spaces",
-            "priority"
+            "priority",
+            "root_worktree"
           ]
         },
         {

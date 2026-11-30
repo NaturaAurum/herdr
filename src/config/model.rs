@@ -93,12 +93,13 @@ pub enum ToastClipboardPosition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum AgentPanelSortConfig {
     #[default]
     #[serde(alias = "workspaces")]
     Spaces,
     Priority,
+    RootWorktree,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1488,6 +1489,16 @@ agent_panel_sort = "workspaces"
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.ui.agent_panel_sort, AgentPanelSortConfig::Spaces);
+
+        let toml = r#"
+[ui]
+agent_panel_sort = "root_worktree"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(
+            config.ui.agent_panel_sort,
+            AgentPanelSortConfig::RootWorktree
+        );
 
         let toml = r#"
 [ui]

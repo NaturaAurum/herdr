@@ -41,7 +41,11 @@ impl ClientShellState {
             .and_then(|endpoint| endpoint.snapshot.as_deref())
             .and_then(|snapshot| {
                 if agents {
-                    super::agent_sidebar::agent_fold_key_for(snapshot, &target.workspace_id)
+                    super::agent_sidebar::agent_fold_key_for(
+                        snapshot,
+                        &target.workspace_id,
+                        self.config.agent_panel_sort,
+                    )
                 } else {
                     let index = snapshot
                         .workspaces

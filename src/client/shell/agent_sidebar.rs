@@ -63,6 +63,8 @@ pub(super) struct GroupedAgent<'a> {
     pub(super) depth: usize,
     /// Set on the first agent of a workspace that has descendants with agents.
     pub(super) fold: Option<AgentFold>,
+    /// Source workspace branch or label of a `RootWorktree` descendant's agent.
+    pub(super) origin: Option<&'a str>,
 }
 
 pub(super) enum GroupedRow<'a> {
@@ -71,29 +73,168 @@ pub(super) enum GroupedRow<'a> {
     Agent(GroupedAgent<'a>),
 }
 
-/// Spaces order with linked worktree workspaces under their open parent.
-/// `None` when no workspace has an open parent, so callers keep the flat order.
-pub(super) fn grouped_rows<'a>(
-    snapshot: &'a ClientShellSnapshot,
-    collapsed: Option<&HashSet<String>>,
-) -> Option<Vec<GroupedRow<'a>>> {
+const SPACES: crate::config::AgentPanelSortConfig = crate::config::AgentPanelSortConfig::Spaces;
+const ROOTS: crate::config::AgentPanelSortConfig =
+    crate::config::AgentPanelSortConfig::RootWorktree;
+
+/// Fold identity of a `RootWorktree` group; independent of the Spaces-order keys.
+fn root_fold_key(workspace_id: &str) -> String {
+    format!("agent-roots:{workspace_id}")
+}
+
+/// Workspace index by id and each workspace's open parent index (self links dropped).
+fn workspace_tree(
+    snapshot: &ClientShellSnapshot,
+    sort: crate::config::AgentPanelSortConfig,
+) -> (HashMap<&str, usize>, Vec<Option<usize>>) {
     let index = snapshot
         .workspaces
         .iter()
         .enumerate()
         .map(|(index, workspace)| (workspace.workspace_id.as_str(), index))
         .collect::<HashMap<_, _>>();
-    let parents = snapshot
-        .workspaces
-        .iter()
-        .enumerate()
-        .map(|(child, workspace)| {
-            workspace
-                .worktree_parent_id()
-                .and_then(|id| index.get(id).copied())
-                .filter(|parent| *parent != child)
-        })
-        .collect::<Vec<_>>();
+    let mut primaries = HashMap::new();
+    if sort == ROOTS {
+        for (i, workspace) in snapshot.workspaces.iter().enumerate() {
+            if let Some(w) = workspace
+                .worktree
+                .as_ref()
+                .filter(|w| !w.is_linked_worktree)
+            {
+                primaries.entry(w.key.as_str()).or_insert(i);
+            }
+        }
+    }
+    let parents = super::render::sidebar::workspace_parents(snapshot, &index, |key| {
+        primaries.get(key).copied()
+    });
+    (index, parents)
+}
+
+fn agents_by_workspace(snapshot: &ClientShellSnapshot) -> HashMap<&str, Vec<&ClientShellAgent>> {
+    let mut by_workspace = HashMap::<&str, Vec<&ClientShellAgent>>::new();
+    for agent in &snapshot.agents {
+        by_workspace
+            .entry(agent.workspace_id.as_str())
+            .or_default()
+            .push(agent);
+    }
+    by_workspace
+}
+
+/// Visit the root of the first unvisited workspace, just as Spaces does.
+fn root_groups(parents: &[Option<usize>]) -> Vec<Vec<usize>> {
+    let mut children = vec![Vec::new(); parents.len()];
+    for (child, parent) in parents.iter().enumerate() {
+        if let Some(parent) = parent {
+            children[*parent].push(child);
+        }
+    }
+    let mut seen = vec![false; parents.len()];
+    let mut groups = Vec::new();
+    let mut climbed = vec![false; parents.len()];
+    let mut stack = Vec::new();
+    for start in 0..parents.len() {
+        if seen[start] {
+            continue;
+        }
+        let mut root = start;
+        while let Some(parent) = parents[root] {
+            if std::mem::replace(&mut climbed[root], true) {
+                break;
+            }
+            root = parent;
+        }
+        let mut members = Vec::new();
+        stack.push(root);
+        while let Some(next) = stack.pop() {
+            if std::mem::replace(&mut seen[next], true) {
+                continue;
+            }
+            members.push(next);
+            stack.extend(children[next].iter().rev());
+        }
+        groups.push(members);
+    }
+    groups
+}
+
+/// A single level of agents under each populated root, with origins on descendants.
+fn root_rows<'a>(
+    snapshot: &'a ClientShellSnapshot,
+    collapsed: Option<&HashSet<String>>,
+) -> Vec<GroupedRow<'a>> {
+    let (index, parents) = workspace_tree(snapshot, ROOTS);
+    let by_workspace = agents_by_workspace(snapshot);
+    let mut out = Vec::with_capacity(snapshot.agents.len());
+    for members in root_groups(&parents) {
+        let agents_of = |member: usize| {
+            by_workspace
+                .get(snapshot.workspaces[member].workspace_id.as_str())
+                .filter(|_| index[snapshot.workspaces[member].workspace_id.as_str()] == member)
+        };
+        if !members.iter().any(|member| agents_of(*member).is_some()) {
+            continue;
+        }
+        let root = &snapshot.workspaces[members[0]];
+        let key = root_fold_key(&root.workspace_id);
+        let fold = AgentFold {
+            collapsed: collapsed.is_some_and(|groups| groups.contains(&key)),
+            key,
+        };
+        let folded = fold.collapsed;
+        out.push(GroupedRow::Heading(AgentHeading {
+            label: &root.label,
+            depth: 0,
+            fold,
+        }));
+        for (position, member) in members.iter().enumerate() {
+            let workspace = &snapshot.workspaces[*member];
+            let origin = (position > 0).then(|| {
+                workspace
+                    .branch
+                    .as_deref()
+                    .filter(|branch| !branch.is_empty())
+                    .unwrap_or(&workspace.label)
+            });
+            for agent in agents_of(*member).into_iter().flatten() {
+                // A folded group keeps only its focused agent reachable.
+                if folded && !agent.focused {
+                    continue;
+                }
+                out.push(GroupedRow::Agent(GroupedAgent {
+                    agent,
+                    depth: 1,
+                    fold: None,
+                    origin,
+                }));
+            }
+        }
+    }
+    for agent in &snapshot.agents {
+        if !index.contains_key(agent.workspace_id.as_str()) {
+            out.push(GroupedRow::Agent(GroupedAgent {
+                agent,
+                depth: 0,
+                fold: None,
+                origin: None,
+            }));
+        }
+    }
+    out
+}
+
+/// Grouped rows for `sort`. `Spaces` nests linked worktrees under their open parent and is
+/// `None` when no workspace has one, so callers keep the flat order. `RootWorktree` always groups.
+pub(super) fn grouped_rows<'a>(
+    snapshot: &'a ClientShellSnapshot,
+    sort: crate::config::AgentPanelSortConfig,
+    collapsed: Option<&HashSet<String>>,
+) -> Option<Vec<GroupedRow<'a>>> {
+    if sort == ROOTS {
+        return Some(root_rows(snapshot, collapsed));
+    }
+    let (index, parents) = workspace_tree(snapshot, SPACES);
     if parents.iter().all(Option::is_none) {
         return None;
     }
@@ -103,13 +244,7 @@ pub(super) fn grouped_rows<'a>(
             children[*parent].push(child);
         }
     }
-    let mut by_workspace = HashMap::<&str, Vec<&ClientShellAgent>>::new();
-    for agent in &snapshot.agents {
-        by_workspace
-            .entry(agent.workspace_id.as_str())
-            .or_default()
-            .push(agent);
-    }
+    let by_workspace = agents_by_workspace(snapshot);
 
     struct Walk<'a, 'b> {
         snapshot: &'a ClientShellSnapshot,
@@ -166,6 +301,7 @@ pub(super) fn grouped_rows<'a>(
                             agent,
                             depth,
                             fold: if position == 0 { fold.clone() } else { None },
+                            origin: None,
                         }));
                     }
                 }
@@ -189,6 +325,7 @@ pub(super) fn grouped_rows<'a>(
                         agent,
                         depth: depth + 1,
                         fold: None,
+                        origin: None,
                     }));
                 }
                 for descendant in below {
@@ -225,25 +362,44 @@ pub(super) fn grouped_rows<'a>(
                 agent,
                 depth: 0,
                 fold: None,
+                origin: None,
             }));
         }
     }
     Some(walk.out)
 }
 
-/// Agents fold key of `workspace_id`, when it is a parent with agent descendants.
+/// Agents fold key of the group `workspace_id` folds: itself when it is a parent with agent
+/// descendants, or its enclosing root under `RootWorktree`.
 pub(super) fn agent_fold_key_for(
     snapshot: &ClientShellSnapshot,
     workspace_id: &str,
+    sort: crate::config::AgentPanelSortConfig,
 ) -> Option<String> {
+    if sort == ROOTS {
+        let (index, parents) = workspace_tree(snapshot, ROOTS);
+        let target = *index.get(workspace_id)?;
+        let by_workspace = agents_by_workspace(snapshot);
+        let group = root_groups(&parents)
+            .into_iter()
+            .find(|members| members.contains(&target))?;
+        return group
+            .iter()
+            .any(|member| {
+                by_workspace.contains_key(snapshot.workspaces[*member].workspace_id.as_str())
+            })
+            .then(|| root_fold_key(&snapshot.workspaces[group[0]].workspace_id));
+    }
     let key = agent_fold_key(workspace_id);
-    grouped_rows(snapshot, None)?.into_iter().find_map(|row| {
-        let fold = match row {
-            GroupedRow::Heading(heading) => Some(heading.fold),
-            GroupedRow::Agent(item) => item.fold,
-        }?;
-        (fold.key == key).then_some(key.clone())
-    })
+    grouped_rows(snapshot, SPACES, None)?
+        .into_iter()
+        .find_map(|row| {
+            let fold = match row {
+                GroupedRow::Heading(heading) => Some(heading.fold),
+                GroupedRow::Agent(item) => item.fold,
+            }?;
+            (fold.key == key).then_some(key.clone())
+        })
 }
 
 pub(super) fn ordered_agent_pane_ids(
@@ -264,8 +420,8 @@ pub(super) fn ordered_agent_pane_ids(
             .cloned()
             .collect();
     }
-    if sort == crate::config::AgentPanelSortConfig::Spaces {
-        if let Some(grouped) = grouped_rows(snapshot, collapsed) {
+    if matches!(sort, SPACES | ROOTS) {
+        if let Some(grouped) = grouped_rows(snapshot, sort, collapsed) {
             return grouped
                 .into_iter()
                 .filter_map(|item| match item {
@@ -370,6 +526,7 @@ pub(super) fn render_agent_panel_header(
     let sort_label = agent_view_label.unwrap_or(match config.agent_panel_sort {
         crate::config::AgentPanelSortConfig::Spaces => "grouped",
         crate::config::AgentPanelSortConfig::Priority => "priority",
+        crate::config::AgentPanelSortConfig::RootWorktree => "roots",
     });
     let sort_width = display_width(sort_label).min(area.width as usize) as u16;
     let sort_rect = Rect::new(
@@ -489,10 +646,9 @@ pub(super) fn agent_rows(
     machine: Option<&str>,
     collapsed: Option<&HashSet<String>>,
 ) -> Vec<AgentRow> {
-    if snapshot.agent_view_label.is_none()
-        && config.agent_panel_sort == crate::config::AgentPanelSortConfig::Spaces
-    {
-        if let Some(grouped) = grouped_rows(snapshot, collapsed) {
+    let sort = config.agent_panel_sort;
+    if snapshot.agent_view_label.is_none() && matches!(sort, SPACES | ROOTS) {
+        if let Some(grouped) = grouped_rows(snapshot, sort, collapsed) {
             let mut rows = Vec::with_capacity(grouped.len());
             for item in grouped {
                 match item {
@@ -500,7 +656,9 @@ pub(super) fn agent_rows(
                         rows.push(AgentRow::title(heading.label, heading.depth, heading.fold));
                     }
                     GroupedRow::Agent(item) => {
-                        if let Some(row) = agent_row(snapshot, item.agent, config, machine) {
+                        if let Some(row) =
+                            agent_row(snapshot, item.agent, config, machine, item.origin)
+                        {
                             rows.push(AgentRow {
                                 depth: item.depth,
                                 fold: item.fold,
@@ -520,7 +678,7 @@ pub(super) fn agent_rows(
                 .agents
                 .iter()
                 .find(|agent| agent.pane_id == pane_id)?;
-            agent_row(snapshot, agent, config, machine)
+            agent_row(snapshot, agent, config, machine, None)
         })
         .collect()
 }
@@ -530,6 +688,7 @@ pub(super) fn agent_row(
     agent: &ClientShellAgent,
     config: &ClientShellConfig,
     machine: Option<&str>,
+    origin: Option<&str>,
 ) -> Option<AgentRow> {
     let workspace = snapshot
         .workspaces
@@ -568,7 +727,7 @@ pub(super) fn agent_row(
         .agent
         .as_deref()
         .and_then(crate::detect::parse_agent_label);
-    let rows = crate::ui::sidebar_agent_rows(
+    let mut rows = crate::ui::sidebar_agent_rows(
         &config.agents,
         crate::ui::AgentTokenContext {
             machine,
@@ -586,6 +745,29 @@ pub(super) fn agent_row(
         },
         state_text,
     );
+    if let Some(origin) = origin {
+        use crate::ui::ResolvedTokenKind::{Branch, StateIcon, Workspace};
+        let shown = rows
+            .iter()
+            .flatten()
+            .any(|token| matches!(&token.kind, Workspace(text) | Branch(text) if text == origin));
+        if !shown {
+            let origin = crate::ui::ResolvedToken {
+                kind: Branch(origin.to_owned()),
+                style: Default::default(),
+            };
+            match rows.first_mut() {
+                Some(row) => row.push(origin),
+                None => rows.push(vec![
+                    crate::ui::ResolvedToken {
+                        kind: StateIcon,
+                        style: Default::default(),
+                    },
+                    origin,
+                ]),
+            }
+        }
+    }
     Some(AgentRow {
         pane_id: agent.pane_id.clone(),
         status: agent.agent_status,
