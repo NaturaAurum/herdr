@@ -19,6 +19,7 @@ use crate::client::events::ClientLoopEvent;
 use crate::client::inspectors::{self, Account, Line};
 use usage::UsageRow;
 
+mod github;
 mod usage;
 
 const PR_TTL: Duration = Duration::from_secs(60);
@@ -259,6 +260,8 @@ enum RowKind<'a> {
     Dim,
     Error,
     Link,
+    /// Provider-toned runs (native GitHub rows).
+    Styled(&'a Line),
     Usage(UsageRow<'a>),
 }
 
@@ -298,6 +301,11 @@ impl<'a> Row<'a> {
             Cow::Owned(format!("{indent}{}", line.text))
         };
         match line.url.as_deref() {
+            _ if !line.runs.is_empty() => Self {
+                text,
+                kind: RowKind::Styled(line),
+                action: line.url.as_deref().map(RowAction::Url),
+            },
             Some(url) => Self {
                 text,
                 kind: RowKind::Link,
@@ -493,6 +501,10 @@ impl InspectorState {
 
     fn status_line(&self, context: &Result<PathBuf, String>) -> String {
         let (subject, loading) = match self.section {
+            // A loaded GitHub feed already leads with its own `repo · branch` row.
+            InspectorSection::Pr if self.pr.value.is_some() => {
+                (String::new(), self.pr.inflight.is_some())
+            }
             InspectorSection::Pr => (context_name(context), self.pr.inflight.is_some()),
             InspectorSection::Diff => (context_name(context), self.diff.inflight.is_some()),
             InspectorSection::Usage => (
@@ -504,10 +516,10 @@ impl InspectorState {
                 self.usage.inflight.is_some(),
             ),
         };
-        if loading {
-            format!("{subject} · loading")
-        } else {
-            subject
+        match (loading, subject.is_empty()) {
+            (true, true) => "Refreshing…".into(),
+            (true, false) => format!("{subject} · loading"),
+            (false, _) => subject,
         }
     }
 
@@ -523,6 +535,27 @@ impl InspectorState {
         self.scroll[index] = self.scroll[index]
             .saturating_add_signed(delta)
             .min(self.max_scroll);
+    }
+
+    /// GitHub rows: j/k land on the next actionable row. With none left in that direction the
+    /// panel scrolls instead, so unlinked content stays reachable.
+    fn step_link(&mut self, context: &Result<PathBuf, String>, forward: bool) {
+        let index = self.section.index();
+        let cursor = self.cursor[index];
+        let target = {
+            let rows = self.rows(context);
+            if forward {
+                (cursor + 1..rows.len()).find(|&i| rows[i].action.is_some())
+            } else {
+                rows[..cursor.min(rows.len())]
+                    .iter()
+                    .rposition(|row| row.action.is_some())
+            }
+        };
+        match target {
+            Some(target) => self.move_cursor(target as isize - cursor as isize, target + 1),
+            None => self.scroll_by(if forward { 1 } else { -1 }),
+        }
     }
 
     fn move_cursor(&mut self, delta: isize, len: usize) {
@@ -734,17 +767,23 @@ impl InspectorState {
                 content_x,
                 area.y + 1,
                 width,
-                &fit(&status, width),
+                &if self.section == InspectorSection::Pr {
+                    github::fit(&status, width)
+                } else {
+                    fit(&status, width)
+                },
                 muted,
             );
         }
-        let help_height = u16::from(self.section == InspectorSection::Usage && area.height >= 6);
-        if help_height != 0 {
-            let help = if self.usage.inflight.is_some() {
-                "Refreshing…"
-            } else {
-                usage::USAGE_HELP
-            };
+        let help = match self.section {
+            InspectorSection::Usage if self.usage.inflight.is_some() => Some("Refreshing…"),
+            InspectorSection::Usage => Some(usage::USAGE_HELP),
+            InspectorSection::Pr => Some(github::GH_HELP),
+            InspectorSection::Diff => None,
+        }
+        .filter(|_| area.height >= 6);
+        let help_height = u16::from(help.is_some());
+        if let Some(help) = help {
             put_text(
                 buffer,
                 content_x,
@@ -775,7 +814,18 @@ impl InspectorState {
                 reveal_done = true;
             }
         }
-        let cursor = self.cursor[index].min(rows.len().saturating_sub(1));
+        let mut cursor = self.cursor[index].min(rows.len().saturating_sub(1));
+        // A fresh GitHub view opens on its first actionable row, not the context header.
+        let mut snapped = false;
+        if self.section == InspectorSection::Pr
+            && cursor == 0
+            && rows.first().is_some_and(|row| row.action.is_none())
+        {
+            if let Some(first) = rows.iter().position(|row| row.action.is_some()) {
+                cursor = first;
+                snapped = true;
+            }
+        }
         for (offset, row) in rows.iter().skip(scroll).take(height).enumerate() {
             let y = body.y + offset as u16;
             if let RowKind::Usage(usage_row) = &row.kind {
@@ -794,7 +844,7 @@ impl InspectorState {
                 continue;
             }
             let mut style = match row.kind {
-                RowKind::Plain => base,
+                RowKind::Plain | RowKind::Styled(_) => base,
                 RowKind::Dim => muted,
                 RowKind::Error => base.fg(palette.red),
                 RowKind::Link => Style::default()
@@ -803,20 +853,39 @@ impl InspectorState {
                     .add_modifier(Modifier::UNDERLINED),
                 RowKind::Usage(_) => base,
             };
-            if self.focused && scroll + offset == cursor {
+            let selected = self.focused && scroll + offset == cursor;
+            if selected {
                 style = style.bg(super::sidebar::selection_background(palette));
                 for cell_x in body.x..body.right() {
                     buffer[(cell_x, y)].set_symbol(" ").set_style(style);
                 }
             }
-            put_text(
-                buffer,
-                body.x,
-                y,
-                body.width,
-                &fit(&row.text, body.width),
-                style,
-            );
+            let area = Rect::new(body.x, y, body.width, 1);
+            if let RowKind::Styled(line) = row.kind {
+                if selected && row.action.is_some() {
+                    let marker = active_style(palette).remove_modifier(Modifier::UNDERLINED);
+                    put_text(buffer, body.x - 1, y, 1, "▌", marker);
+                }
+                github::draw(buffer, line, area, style, palette);
+            } else if self.section == InspectorSection::Pr {
+                put_text(
+                    buffer,
+                    body.x,
+                    y,
+                    body.width,
+                    &github::fit(&row.text, body.width),
+                    style,
+                );
+            } else {
+                put_text(
+                    buffer,
+                    body.x,
+                    y,
+                    body.width,
+                    &fit(&row.text, body.width),
+                    style,
+                );
+            }
             if let Some(action) = &row.action {
                 hits.panel_actions
                     .push((Rect::new(body.x, y, body.width, 1), action.own()));
@@ -829,6 +898,9 @@ impl InspectorState {
                 .set_style(muted);
         }
         drop(rows);
+        if snapped {
+            self.cursor[index] = cursor;
+        }
         self.scroll[index] = scroll;
         self.max_scroll = max_scroll;
         self.body_height = body.height;
@@ -1055,7 +1127,7 @@ impl ClientShellState {
         if !open {
             self.inspector.focused = false;
         }
-        self.invalidate_pane_surface();
+        self.retain_pane_surface_for_resize();
         outcome.resize = true;
         self.persist_chrome_preferences(outcome);
     }
@@ -1124,7 +1196,7 @@ impl ClientShellState {
         if self.inspector.width != width {
             self.inspector.width = width;
             self.inspector.width_manual = true;
-            self.invalidate_pane_surface();
+            self.retain_pane_surface_for_resize();
             outcome.repaint = true;
             outcome.resize = true;
         }
@@ -1264,6 +1336,12 @@ impl ClientShellState {
             }
             KeyCode::Enter | KeyCode::Char(' ') if section == InspectorSection::Usage => {
                 self.inspector.toggle_selected_account()
+            }
+            KeyCode::Down | KeyCode::Char('j') if section == InspectorSection::Pr => {
+                self.inspector.step_link(&context, true)
+            }
+            KeyCode::Up | KeyCode::Char('k') if section == InspectorSection::Pr => {
+                self.inspector.step_link(&context, false)
             }
             KeyCode::Down | KeyCode::Char('j') => self.inspector.move_cursor(1, rows),
             KeyCode::Up | KeyCode::Char('k') => self.inspector.move_cursor(-1, rows),
@@ -1696,5 +1774,172 @@ mod tests {
         state.config.apply_live_config(&config, &[], &[]);
         assert!(!state.config.inspector.footer);
         assert!(state.layout(120, 30).footer.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod github_render_tests {
+    use super::*;
+    use crate::client::inspectors::Tone;
+
+    fn pr_state() -> InspectorState {
+        let mut state = InspectorState::new(InspectorLayoutConfig::default(), Some(true), None);
+        state.section = InspectorSection::Pr;
+        state.pr.context = Some(PathBuf::from("/repo"));
+        let url = Some("https://github.com/o/r/pull/2".to_string());
+        state.pr.value = Some(vec![
+            Line::styled(&[("repo · ", Tone::Dim), ("feat", Tone::Branch)], None),
+            Line::plain(""),
+            Line::styled(
+                &[
+                    ("#2", Tone::AccentStrong),
+                    ("  ", Tone::Plain),
+                    ("● Open", Tone::Good),
+                ],
+                url.clone(),
+            ),
+            Line::styled(&[("Add a very long pull request title", Tone::Strong)], url),
+            Line::styled(
+                &[
+                    ("CI ", Tone::Strong),
+                    ("✗ 1 failing", Tone::Bad),
+                    (" 1/3", Tone::Dim),
+                ],
+                None,
+            ),
+        ]);
+        state
+    }
+
+    fn paint_panel(state: &mut InspectorState, cols: u16) -> (Buffer, InspectorHits, Palette) {
+        let palette = Palette::catppuccin();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, cols, 10));
+        let mut hits = InspectorHits::default();
+        let context = Ok(PathBuf::from("/repo"));
+        state.render_panel(
+            &mut buffer,
+            Rect::new(0, 0, cols, 10),
+            &palette,
+            &context,
+            &mut hits,
+        );
+        (buffer, hits, palette)
+    }
+
+    #[test]
+    fn github_rows_color_status_apart_from_title_and_mark_the_selected_link() {
+        let mut state = pr_state();
+        let (buffer, hits, palette) = paint_panel(&mut state, 44);
+        // Body starts at (2, 2); row 2 is the PR number and state.
+        let number = &buffer[(2, 4)];
+        assert_eq!((number.symbol(), number.fg), ("#", palette.accent));
+        assert!(number.modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(6, 4)].fg, palette.green, "open state is green");
+        assert!(
+            buffer[(2, 5)].modifier.contains(Modifier::BOLD),
+            "title is bold"
+        );
+        assert_ne!(
+            buffer[(2, 5)].fg,
+            palette.accent,
+            "title is not link-colored"
+        );
+        assert_eq!(buffer[(5, 6)].fg, palette.red, "failing CI is red");
+        assert_eq!(buffer[(17, 6)].fg, palette.overlay0, "counts are dim");
+        assert!(hits.panel_actions.iter().any(|(rect, action)| rect.y == 4
+            && *action == InspectorAction::OpenUrl("https://github.com/o/r/pull/2".into())));
+
+        state.focused = true;
+        state.cursor[InspectorSection::Pr.index()] = 2;
+        let (buffer, _, palette) = paint_panel(&mut state, 44);
+        assert_eq!(
+            buffer[(1, 4)].symbol(),
+            "▌",
+            "selected link gets the gutter marker"
+        );
+        assert_eq!(
+            buffer[(6, 4)].bg,
+            super::sidebar::selection_background(&palette),
+            "selection keeps the semantic foreground"
+        );
+        assert_eq!(buffer[(6, 4)].fg, palette.green);
+    }
+
+    #[test]
+    fn github_rows_clip_to_a_narrow_panel_without_losing_the_status_color() {
+        let mut state = pr_state();
+        let (buffer, _, palette) = paint_panel(&mut state, 22);
+        // Content is 19 columns wide: the long title ends in an ellipsis inside the panel.
+        assert_eq!(buffer[(20, 5)].symbol(), "…");
+        assert_eq!(buffer[(6, 4)].fg, palette.green);
+        assert_eq!(buffer[(5, 6)].fg, palette.red);
+    }
+
+    fn row_text(buffer: &Buffer, y: u16, cols: u16) -> String {
+        (0..cols).map(|x| buffer[(x, y)].symbol()).collect()
+    }
+
+    #[test]
+    fn github_panel_has_key_help_and_no_duplicate_repo_status() {
+        let mut state = pr_state();
+        let (buffer, _, _) = paint_panel(&mut state, 60);
+        assert!(
+            !row_text(&buffer, 1, 60).contains("repo"),
+            "status row is not a second header"
+        );
+        assert!(row_text(&buffer, 2, 60).contains("repo · feat"));
+        assert!(row_text(&buffer, 9, 60).contains("j/k move · Enter open · r refresh · x close"));
+        state.pr.inflight = Some((1, Instant::now()));
+        let (buffer, _, _) = paint_panel(&mut state, 60);
+        assert!(row_text(&buffer, 1, 60).contains("Refreshing…"));
+    }
+
+    #[test]
+    fn github_rows_keep_korean_and_combining_text_whole_in_a_narrow_panel() {
+        let mut state = pr_state();
+        state.pr.value = Some(vec![Line::styled(
+            &[
+                ("한글", Tone::Strong),
+                ("e\u{301}x", Tone::Plain),
+                ("😀한국어", Tone::Dim),
+            ],
+            None,
+        )]);
+        let (buffer, _, palette) = paint_panel(&mut state, 12);
+        // Content spans x 2..=10 (9 cells); 8 cells of text fit, then the ellipsis.
+        assert_eq!(buffer[(2, 2)].symbol(), "한");
+        assert!(buffer[(2, 2)].modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            buffer[(6, 2)].symbol(),
+            "e\u{301}",
+            "mark stays on its base"
+        );
+        assert_eq!(buffer[(6, 2)].fg, palette.text);
+        assert_eq!(buffer[(8, 2)].symbol(), "😀");
+        assert_eq!(buffer[(8, 2)].fg, palette.overlay0);
+        assert_eq!(buffer[(10, 2)].symbol(), "…");
+        assert!((0..12).all(|x| buffer[(x, 2)].symbol() != "\u{301}"));
+    }
+
+    #[test]
+    fn github_selection_opens_on_a_link_and_jk_skip_unlinked_rows() {
+        let mut state = pr_state();
+        state.focused = true;
+        let (buffer, _, _) = paint_panel(&mut state, 44);
+        assert_eq!(
+            buffer[(1, 4)].symbol(),
+            "▌",
+            "opens on the PR link, not the header"
+        );
+        let ctx = Ok(PathBuf::from("/repo"));
+        let pr = InspectorSection::Pr.index();
+        assert_eq!(state.cursor[pr], 2);
+        state.step_link(&ctx, true);
+        assert_eq!(state.cursor[pr], 3, "title shares the PR link");
+        state.step_link(&ctx, true);
+        assert_eq!(state.cursor[pr], 3, "no further link: stays and scrolls");
+        state.step_link(&ctx, false);
+        state.step_link(&ctx, false);
+        assert_eq!(state.cursor[pr], 2);
     }
 }

@@ -9,17 +9,48 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
+/// Semantic color of a text run; the shell maps it to the active theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Plain,
+    Dim,
+    Strong,
+    Accent,
+    AccentStrong,
+    Good,
+    Warn,
+    Bad,
+    Branch,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Line {
     pub text: String,
     pub url: Option<String>,
+    /// (end byte offset in `text`, tone) runs in order; empty means one default-colored run.
+    pub runs: Vec<(usize, Tone)>,
 }
 
 impl Line {
     pub(crate) fn plain(text: impl Into<String>) -> Self {
         let mut text = text.into();
         text.retain(|c| !c.is_control());
-        Self { text, url: None }
+        Self {
+            text,
+            url: None,
+            runs: Vec::new(),
+        }
+    }
+
+    /// One row made of toned parts. Control characters are dropped from every part.
+    pub(crate) fn styled(parts: &[(&str, Tone)], url: Option<String>) -> Self {
+        let mut text = String::new();
+        let mut runs = Vec::with_capacity(parts.len());
+        for (part, tone) in parts {
+            text.extend(part.chars().filter(|c| !c.is_control()));
+            runs.push((text.len(), *tone));
+        }
+        Self { text, url, runs }
     }
 }
 

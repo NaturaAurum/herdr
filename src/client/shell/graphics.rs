@@ -61,13 +61,14 @@ impl ClientShellState {
         layout: ClientShellLayout,
         occlusion: &crate::kitty_graphics::surface::Occlusion,
     ) -> crate::kitty_graphics::GraphicsOutput {
-        let visibility = if self.endpoint_error.is_some() {
-            crate::kitty_graphics::surface::Visibility::Hidden
-        } else if self.hits.popup.is_some() {
-            crate::kitty_graphics::surface::Visibility::Popup
-        } else {
-            crate::kitty_graphics::surface::Visibility::Main
-        };
+        let visibility =
+            if self.endpoint_error.is_some() || self.pane_surface_resize_target.is_some() {
+                crate::kitty_graphics::surface::Visibility::Hidden
+            } else if self.hits.popup.is_some() {
+                crate::kitty_graphics::surface::Visibility::Popup
+            } else {
+                crate::kitty_graphics::surface::Visibility::Main
+            };
         let popup_origin = self
             .hits
             .popup

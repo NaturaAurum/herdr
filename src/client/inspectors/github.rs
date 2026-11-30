@@ -6,7 +6,7 @@ use std::process::Command;
 
 use serde::{Deserialize, Deserializer};
 
-use super::{output, Line};
+use super::{output, Line, Tone};
 
 const QUERY: &str = r#"query($owner: String!, $name: String!, $branch: String!) {
   repository(owner: $owner, name: $name) {
@@ -230,8 +230,14 @@ pub(crate) async fn load(cwd: &Path) -> Result<Vec<Line>, String> {
         .unwrap_or_default();
     if branch == "HEAD" {
         return Ok(vec![
-            Line::plain(format!("{} · detached HEAD", safe_text(&dir))),
-            Line::plain("No branch, so no PR to show"),
+            Line::styled(
+                &[
+                    (&safe_text(&dir), Tone::Dim),
+                    (" · detached HEAD", Tone::Dim),
+                ],
+                None,
+            ),
+            Line::styled(&[("No branch, so no PR to show", Tone::Dim)], None),
         ]);
     }
 
@@ -306,11 +312,22 @@ pub(crate) async fn load(cwd: &Path) -> Result<Vec<Line>, String> {
     Ok(render(&dir, &branch, node, &open, &default_branch))
 }
 
+fn context_row(dir: &str, branch: &str) -> Line {
+    Line::styled(
+        &[
+            (&safe_text(dir), Tone::Dim),
+            (" · ", Tone::Dim),
+            (&safe_text(branch), Tone::Branch),
+        ],
+        None,
+    )
+}
+
 fn no_pr(dir: &str, branch: &str) -> Vec<Line> {
     vec![
-        Line::plain(format!("{} · {}", safe_text(dir), safe_text(branch))),
+        context_row(dir, branch),
         Line::plain(""),
-        Line::plain("No open PR for this branch"),
+        Line::styled(&[("No open PR for this branch", Tone::Dim)], None),
     ]
 }
 
@@ -387,42 +404,69 @@ fn render(dir: &str, branch: &str, node: PrNode, open: &[Pr], default_branch: &s
         u.filter(|u| host.is_some() && host_of(u) == host)
             .map(str::to_string)
     };
-    let mut out: Vec<Line> = Vec::new();
-    let mut row = |text: String, url: Option<String>| out.push(Line { text, url });
+    let mut out: Vec<Line> = vec![context_row(dir, branch)];
+    let mut row = |parts: &[(&str, Tone)], url: Option<String>| out.push(Line::styled(parts, url));
 
-    row(format!("{} · {}", safe_text(dir), safe_text(branch)), None);
-    row(String::new(), None);
+    row(&[], None);
     let pr_url = link(Some(&pr.url));
-    let state = if pr.is_draft { "◌ Draft" } else { "● Open" };
-    row(format!("#{}  {state}", pr.number), pr_url.clone());
-    row(clip(&safe_text(&pr.title), TEXT_COLS), pr_url);
+    let (state, state_tone) = if pr.is_draft {
+        ("◌ Draft", Tone::Dim)
+    } else {
+        ("● Open", Tone::Good)
+    };
     row(
-        format!(
-            "{} → {}",
-            clip(&safe_text(&pr.head), 80),
-            clip(&safe_text(&pr.base), 80)
-        ),
+        &[
+            (&format!("#{}", pr.number), Tone::AccentStrong),
+            ("  ", Tone::Plain),
+            (state, state_tone),
+        ],
+        pr_url.clone(),
+    );
+    row(
+        &[(&clip(&safe_text(&pr.title), TEXT_COLS), Tone::Strong)],
+        pr_url,
+    );
+    row(
+        &[
+            (&clip(&safe_text(&pr.head), 80), Tone::Branch),
+            (" → ", Tone::Dim),
+            (&clip(&safe_text(&pr.base), 80), Tone::Dim),
+        ],
         None,
     );
 
     let stack = stack_of(pr, open, default_branch);
     if !stack.is_empty() {
-        row(String::new(), None);
-        row(format!("Stack ({})", stack.len()), None);
+        row(&[], None);
+        row(&[(&format!("Stack ({})", stack.len()), Tone::Strong)], None);
         for p in stack.iter().rev() {
-            let mark = if p.number == pr.number { "▶ " } else { "  " };
+            let current = p.number == pr.number;
             let draft = if p.is_draft { " ◌" } else { "" };
             row(
-                format!(
-                    "{mark}#{}{draft} {}",
-                    p.number,
-                    clip(&safe_text(&p.title), TEXT_COLS)
-                ),
+                &[
+                    (if current { "▶ " } else { "  " }, Tone::Accent),
+                    (
+                        &format!("#{}", p.number),
+                        if current {
+                            Tone::AccentStrong
+                        } else {
+                            Tone::Plain
+                        },
+                    ),
+                    (draft, Tone::Dim),
+                    (
+                        &format!(" {}", clip(&safe_text(&p.title), TEXT_COLS)),
+                        Tone::Dim,
+                    ),
+                ],
                 link(Some(&p.url)),
             );
         }
         row(
-            format!("  ↓ {}", clip(&safe_text(&stack[0].base), 80)),
+            &[(
+                &format!("  ↓ {}", clip(&safe_text(&stack[0].base), 80)),
+                Tone::Dim,
+            )],
             None,
         );
     }
@@ -465,32 +509,62 @@ fn render(dir: &str, branch: &str, node: PrNode, open: &[Pr], default_branch: &s
         count(State::Pending),
     );
     let total = checks.iter().filter(|c| c.1 != State::Skip).count();
-    row(String::new(), None);
-    row(
-        if total == 0 {
-            "CI no checks".to_string()
-        } else if fail > 0 {
-            format!("CI ✗ {fail} failing {pass}/{total}")
-        } else if pending > 0 {
-            format!("CI ● {pending} pending {pass}/{total}")
-        } else {
-            format!("CI ✓ passing {pass}/{total}")
-        },
-        None,
-    );
+    row(&[], None);
+    let counts = format!(" {pass}/{total}");
+    if total == 0 {
+        row(&[("CI ", Tone::Strong), ("no checks", Tone::Dim)], None);
+    } else if fail > 0 {
+        row(
+            &[
+                ("CI ", Tone::Strong),
+                (&format!("✗ {fail} failing"), Tone::Bad),
+                (&counts, Tone::Dim),
+            ],
+            None,
+        );
+    } else if pending > 0 {
+        row(
+            &[
+                ("CI ", Tone::Strong),
+                (&format!("● {pending} pending"), Tone::Warn),
+                (&counts, Tone::Dim),
+            ],
+            None,
+        );
+    } else {
+        row(
+            &[
+                ("CI ", Tone::Strong),
+                ("✓ passing", Tone::Good),
+                (&counts, Tone::Dim),
+            ],
+            None,
+        );
+    }
     let mut bad = checks
         .iter()
         .filter(|c| matches!(c.1, State::Fail | State::Pending));
     for (name, state, url) in bad.by_ref().take(MAX_CHECKS) {
-        let mark = if *state == State::Fail { "✗" } else { "●" };
+        let (mark, tone) = if *state == State::Fail {
+            ("✗", Tone::Bad)
+        } else {
+            ("●", Tone::Warn)
+        };
         row(
-            format!("  {mark} {}", clip(&safe_text(name), TEXT_COLS)),
+            &[
+                ("  ", Tone::Plain),
+                (mark, tone),
+                (
+                    &format!(" {}", clip(&safe_text(name), TEXT_COLS)),
+                    Tone::Plain,
+                ),
+            ],
             link(url.as_deref()),
         );
     }
     let more = bad.count();
     if more > 0 {
-        row(format!("  …and {more} more"), None);
+        row(&[(&format!("  …and {more} more"), Tone::Dim)], None);
     }
 
     // Unresolved review threads
@@ -506,12 +580,19 @@ fn render(dir: &str, branch: &str, node: PrNode, open: &[Pr], default_branch: &s
         .iter()
         .filter(|t| !t.is_resolved && !t.comments.nodes.is_empty())
         .collect();
-    row(String::new(), None);
-    let mut head = format!("Review threads ({})", threads.len());
-    if resolved > 0 {
-        head.push_str(&format!(" +{resolved} resolved"));
-    }
-    row(head, None);
+    row(&[], None);
+    let resolved_note = if resolved > 0 {
+        format!(" +{resolved} resolved")
+    } else {
+        String::new()
+    };
+    row(
+        &[
+            (&format!("Review threads ({})", threads.len()), Tone::Strong),
+            (&resolved_note, Tone::Dim),
+        ],
+        None,
+    );
     for t in threads.iter().take(MAX_THREADS) {
         let c = &t.comments.nodes[0];
         let url = link(c.url.as_deref());
@@ -527,18 +608,25 @@ fn render(dir: &str, branch: &str, node: PrNode, open: &[Pr], default_branch: &s
             None => name,
         };
         row(
-            format!("{} {}", clip(&loc, TEXT_COLS), clip(&author(c), 60)),
+            &[
+                (&clip(&loc, TEXT_COLS), Tone::Accent),
+                (" ", Tone::Plain),
+                (&clip(&author(c), 60), Tone::Dim),
+            ],
             url.clone(),
         );
         body_rows(c.body.as_deref(), &url, &mut row);
         let replies = t.comments.total_count.saturating_sub(1);
         if replies > 0 {
-            row(format!("  +{replies} replies"), url);
+            row(&[(&format!("  +{replies} replies"), Tone::Dim)], url);
         }
     }
     if threads.len() > MAX_THREADS {
         row(
-            format!("  …and {} more threads", threads.len() - MAX_THREADS),
+            &[(
+                &format!("  …and {} more threads", threads.len() - MAX_THREADS),
+                Tone::Dim,
+            )],
             None,
         );
     }
@@ -558,15 +646,24 @@ fn render(dir: &str, branch: &str, node: PrNode, open: &[Pr], default_branch: &s
         .filter(|(_, c)| !clean_body(c.body.as_deref().unwrap_or("")).is_empty())
         .collect();
     convo.sort_by(|a, b| b.0.cmp(&a.0)); // stable, ISO-8601 sorts lexically
-    row(String::new(), None);
-    row(format!("Comments ({})", convo.len()), None);
+    row(&[], None);
+    row(
+        &[(&format!("Comments ({})", convo.len()), Tone::Strong)],
+        None,
+    );
     for (_, c) in convo.iter().take(MAX_COMMENTS) {
         let url = link(c.url.as_deref());
-        row(clip(&author(c), 60), url.clone());
+        row(&[(&clip(&author(c), 60), Tone::Dim)], url.clone());
         body_rows(c.body.as_deref(), &url, &mut row);
     }
     if convo.len() > MAX_COMMENTS {
-        row(format!("  …and {} older", convo.len() - MAX_COMMENTS), None);
+        row(
+            &[(
+                &format!("  …and {} older", convo.len() - MAX_COMMENTS),
+                Tone::Dim,
+            )],
+            None,
+        );
     }
     out
 }
@@ -583,10 +680,13 @@ fn author(c: &CommentNode) -> String {
 fn body_rows(
     body: Option<&str>,
     url: &Option<String>,
-    row: &mut impl FnMut(String, Option<String>),
+    row: &mut impl FnMut(&[(&str, Tone)], Option<String>),
 ) {
     for l in clean_body(body.unwrap_or("")).lines().take(BODY_ROWS) {
-        row(format!("  {}", clip(l, TEXT_COLS)), url.clone());
+        row(
+            &[("  ", Tone::Plain), (&clip(l, TEXT_COLS), Tone::Plain)],
+            url.clone(),
+        );
     }
 }
 
@@ -757,6 +857,44 @@ mod tests {
         assert!(!t
             .iter()
             .any(|s| s.contains("table") || s.contains("hidden")));
+    }
+
+    #[test]
+    fn inspector_github_tones_separate_status_from_title() {
+        let lines = rendered();
+        let tones = |text: &str| {
+            let l = lines.iter().find(|l| l.text == text).unwrap();
+            let mut start = 0;
+            l.runs
+                .iter()
+                .map(|(end, tone)| {
+                    let part = (&l.text[start..*end], *tone);
+                    start = *end;
+                    part
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tones("#2  ◌ Draft"),
+            [
+                ("#2", Tone::AccentStrong),
+                ("  ", Tone::Plain),
+                ("◌ Draft", Tone::Dim)
+            ]
+        );
+        assert_eq!(
+            tones("CI ✗ 1 failing 1/3"),
+            [
+                ("CI ", Tone::Strong),
+                ("✗ 1 failing", Tone::Bad),
+                (" 1/3", Tone::Dim)
+            ]
+        );
+        assert_eq!(tones("  ● lint")[1], ("●", Tone::Warn));
+        assert_eq!(tones("Review threads (1) +1 resolved")[0].1, Tone::Strong);
+        assert_eq!(tones("  #3 t3")[1].1, Tone::Plain);
+        let current = lines.iter().find(|l| l.text.starts_with("▶ #2 ")).unwrap();
+        assert_eq!(tones(&current.text)[1].1, Tone::AccentStrong);
     }
 
     #[test]

@@ -19,7 +19,11 @@ On desktop, click an account at the right end of the footer to see its limits, r
 
 The footer shows the percentage remaining. In the Usage panel, the filled part of each bar shows the percentage **used**; the number beside it shows the percentage **left**. The bar turns yellow at 70% used and red at 90%. A stale report keeps its last known value even after its reset time passes. The footer and panel use the sidebar background. Service markers use the plugin's colors, including overrides from its `colors.json`.
 
-Click **GH** to inspect the focused local checkout's pull request, stack, checks and review threads. **Diff** shows semantic changes against `HEAD`, including staged and unstaged tracked files. It needs `sem` on `PATH` and the macOS network sandbox; there is no unsandboxed fallback. Neither view runs commands on a local path supplied by an SSH endpoint. Open the inspector from the keyboard with the configured prefix followed by `i`; use `Tab` to switch sections, `r` to refresh and `x` to close it.
+Click **GH** to inspect the focused local checkout's pull request. The panel groups the PR stack, CI checks, review threads and comments. A check's symbol and color show its status. Press `Enter` on a link to open it in your browser.
+
+**Diff** shows semantic changes against `HEAD`, including staged and unstaged tracked files. It needs `sem` on `PATH` and the macOS network sandbox; there is no unsandboxed fallback. Neither GH nor Diff runs commands on a local path supplied by an SSH endpoint.
+
+Open the inspector from the keyboard with the configured prefix followed by `i`. Use `Tab` to switch sections, `r` to refresh and `x` to close it. Opening or closing the inspector changes the space available to the terminal. The client keeps the previous pane text visible until it receives the resized frame.
 
 Spaces and the default Spaces-ordered Agents view group linked worktrees using `git config branch.<child>.herdr-parent <parent>`. This sets display ancestry, not the Git merge base. Set two children's parent to the same branch to show them as siblings even if their PRs are stacked. Click a disclosure to fold that group in one panel without folding it in the other. A parent with no agent is a heading, not a selectable agent. Existing sidebar tokens, styles and custom agent views remain available.
 

@@ -543,3 +543,136 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
             if params.workspace_id == "ws_1" && !params.close_group
     ));
 }
+
+fn surface_for(state: &ClientShellState, cols: u16, rows: u16, revision: u64) -> PaneSurfaceFrame {
+    let size = state.surface_size(cols, rows);
+    let area = Rect::new(0, 0, size.cols, size.rows);
+    let mut buffer = Buffer::empty(area);
+    buffer.set_string(0, 0, "LIVE", Style::default());
+    let mut surface = surface();
+    surface.surface_revision = revision;
+    surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+    surface
+}
+
+fn first_cells(frame: &FrameData, area: Rect) -> String {
+    frame_rows(frame)[area.y as usize]
+        .chars()
+        .skip(area.x as usize)
+        .take(4)
+        .collect()
+}
+
+#[test]
+fn inspector_toggle_keeps_same_pane_cells_until_the_requested_size_arrives() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let original = surface_for(&state, 140, 30, 1);
+    state.set_pane_surface(original.clone());
+    state.compose(140, 30).expect("initial frame");
+    assert!(!state.hits.panes.is_empty());
+
+    for toggle in 0..2u64 {
+        let mut outcome = ClientShellInput::default();
+        state.focus_inspector_from_keyboard(&mut outcome);
+        assert!(outcome.resize, "toggle {toggle} resizes the pane area");
+        let origin = state.layout(140, 30).pane_surface;
+        let frame = state.compose(140, 30).expect("intermediate frame");
+        assert_eq!(first_cells(&frame, origin), "LIVE", "toggle {toggle}");
+        assert!(state.hits.panes.is_empty() && state.hits.pane_splits.is_empty());
+        assert!(state.hits.popup.is_none());
+        let patch = crate::protocol::PaneSurfacePatch {
+            boot_id: "boot-1".into(),
+            projection_revision: 1,
+            base_surface_revision: state.pane_surface.as_ref().unwrap().surface_revision,
+            surface_revision: 99,
+            rows: Vec::new(),
+            panes: Vec::new(),
+            cursor: None,
+        };
+        assert!(matches!(
+            state.apply_pane_surface_patch(patch),
+            ClientPaneSurfacePatchOutcome::Rejected
+        ));
+
+        // A full surface rendered before the resize must not end the wait.
+        let mut stale = state.pane_surface.clone().unwrap();
+        stale.surface_revision += 10;
+        state.set_pane_surface(stale);
+        state.compose(140, 30).expect("still waiting");
+        assert!(state.pane_surface_resize_target.is_some());
+        assert!(state.hits.panes.is_empty());
+
+        let revision = 20 + toggle;
+        state.set_pane_surface(surface_for(&state, 140, 30, revision));
+        state.compose(140, 30).expect("fresh frame");
+        assert!(state.pane_surface_resize_target.is_none());
+        assert!(!state.hits.panes.is_empty());
+    }
+}
+
+#[test]
+fn inspector_toggle_without_size_change_keeps_input_targets() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    // Too narrow for the panel, so opening it leaves the pane area unchanged.
+    state.set_pane_surface(surface_for(&state, 80, 30, 1));
+    state.compose(80, 30).expect("initial frame");
+    let mut outcome = ClientShellInput::default();
+    state.focus_inspector_from_keyboard(&mut outcome);
+    state.compose(80, 30).expect("frame");
+    assert!(state.pane_surface_resize_target.is_none());
+    assert!(!state.hits.panes.is_empty());
+}
+
+#[test]
+fn rapid_inspector_toggle_back_to_retained_size_is_valid_again() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface_for(&state, 140, 30, 1));
+    state.compose(140, 30).expect("initial frame");
+    let mut outcome = ClientShellInput::default();
+    state.focus_inspector_from_keyboard(&mut outcome);
+    assert!(state.pane_surface_resize_target.is_some());
+    state.focus_inspector_from_keyboard(&mut outcome);
+    state.compose(140, 30).expect("frame");
+    assert!(state.pane_surface_resize_target.is_none());
+    assert!(!state.hits.panes.is_empty());
+}
+
+#[test]
+fn tab_bar_appearing_during_inspector_resize_restores_pane_input() {
+    let mut config = Config::default();
+    config.ui.hide_tab_bar_when_single_tab = true;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut projected = snapshot();
+    state.set_snapshot(Box::new(projected.clone()));
+    state.set_pane_surface(surface_for(&state, 140, 30, 1));
+    state.compose(140, 30).unwrap();
+    state.focus_inspector_from_keyboard(&mut ClientShellInput::default());
+    let mut before_tab = surface_for(&state, 140, 30, 2);
+
+    let mut second = projected.tabs[0].clone();
+    second.tab_id = "tab_2".into();
+    second.focused = false;
+    second.number = 2;
+    projected.tabs.push(second);
+    projected.revision += 1;
+    before_tab.projection_revision = projected.revision;
+    state.set_pane_surface(before_tab);
+    state.set_snapshot(Box::new(projected));
+    let _ = state.compose(140, 30);
+    assert!(
+        state.hits.panes.is_empty(),
+        "the old height must not accept clicks"
+    );
+    let mut fresh = surface_for(&state, 140, 30, 3);
+    fresh.projection_revision = state.snapshot.as_ref().unwrap().revision;
+    state.set_pane_surface(fresh);
+    let frame = state.compose(140, 30).unwrap();
+    assert_eq!(
+        first_cells(&frame, state.layout(140, 30).pane_surface),
+        "LIVE"
+    );
+    assert!(!state.hits.panes.is_empty());
+}

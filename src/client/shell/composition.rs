@@ -320,6 +320,10 @@ impl ClientShellState {
                 topology_signature,
             })
             .collect();
+        if self.pane_surface_resize_target.is_some() {
+            self.hits.panes.clear();
+            self.hits.pane_splits.clear();
+        }
         if !self.config.mouse_capture {
             self.hits.pane_splits.clear();
         }
@@ -575,7 +579,11 @@ impl ClientShellState {
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         self.hits.popup = None;
-        if let Some(popup) = surface.popup.as_deref() {
+        if let Some(popup) = surface
+            .popup
+            .as_deref()
+            .filter(|_| self.pane_surface_resize_target.is_none())
+        {
             let width = popup.width.map(client_popup_size);
             let height = popup.height.map(client_popup_size);
             if let Some(geometry) =

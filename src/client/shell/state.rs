@@ -870,6 +870,10 @@ pub(crate) struct ClientShellState {
     pub(super) active_snapshot_generation: Option<u64>,
     pub(super) pane_surface_generation: Option<u64>,
     pub(super) pane_surface: Option<PaneSurfaceFrame>,
+    /// The retained surface was rendered for a pane area that has since changed. It keeps the
+    /// pane's last cells on screen, clipped, until the matching resized surface replaces it, but
+    /// it must not back hit targets, patches, popups, or graphics.
+    pub(super) pane_surface_resize_target: Option<ClientSurfaceSize>,
     /// A future projection surface waits here until its matching snapshot arrives. The visible
     /// pane surface always remains an exact snapshot pair.
     pub(super) pending_pane_surface: Option<PaneSurfaceFrame>,
@@ -1051,6 +1055,7 @@ impl ClientShellState {
             active_snapshot_generation: None,
             pane_surface_generation: None,
             pane_surface: None,
+            pane_surface_resize_target: None,
             pending_pane_surface: None,
             graphics: crate::kitty_graphics::surface::ClientState::new(),
             graphics_cell_size: crate::kitty_graphics::HostCellSize {
@@ -1261,9 +1266,7 @@ impl ClientShellState {
     }
 
     pub(super) fn reset_endpoint_projection(&mut self) {
-        self.hits = ShellHitMap::default();
-        self.pane_surface = None;
-        self.pending_pane_surface = None;
+        self.invalidate_pane_surface();
         self.input_leases = ClientInputLeases::default();
         self.popup_terminal_id = None;
         self.chrome_drag = None;
@@ -1610,6 +1613,16 @@ impl ClientShellState {
             }
         }
         self.snapshot = Some(snapshot);
+        if let (Some(previous), Some((cols, rows))) =
+            (self.pane_surface_resize_target, self.last_composed_size)
+        {
+            // A snapshot can show or hide the tab bar before the inspector resize arrives.
+            let next = self.surface_size(cols, rows);
+            if next != previous {
+                self.pane_surface_resize_target = Some(next);
+                self.pending_pane_surface = None;
+            }
+        }
         self.reconcile_pending_workspace_highlight();
         let pending_surface = self.pending_pane_surface.take();
         if let Some(surface) = pending_surface {
@@ -1638,6 +1651,13 @@ impl ClientShellState {
         let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };
+        // The server renders each client's surface at its requested size. A full surface of
+        // any other size predates the pending resize and must not replace the retained pane.
+        if self.pane_surface_resize_target.is_some_and(|target| {
+            (surface.frame.width, surface.frame.height) != (target.cols, target.rows)
+        }) {
+            return;
+        }
         if surface.boot_id != snapshot.boot_id || surface.projection_revision < snapshot.revision {
             return;
         }
@@ -1827,6 +1847,7 @@ impl ClientShellState {
         self.graphics
             .set_scene(std::mem::take(&mut surface.graphics));
         self.pane_surface = Some(surface);
+        self.pane_surface_resize_target = None;
         self.pane_surface_generation = self.active_snapshot_generation;
         self.invalidate_link_hover();
         self.resume_mobile_switcher_if_ready();
@@ -1914,6 +1935,29 @@ impl ClientShellState {
 
     pub(crate) fn invalidate_pane_surface(&mut self) {
         self.pane_surface = None;
+        self.pending_pane_surface = None;
+        self.hits = ShellHitMap::default();
+        self.host_mouse_pixels = None;
+        self.pane_surface_resize_target = None;
+    }
+
+    /// The pane area changed locally. Keep the same pane's cells on screen until the server
+    /// answers with a surface for the requested size, but drop every geometry-derived target and
+    /// any surface rendered for the old area. A retained surface that already has the requested
+    /// size stays fully valid, so a no-op resize never suppresses input.
+    pub(crate) fn retain_pane_surface_for_resize(&mut self) {
+        let Some((cols, rows)) = self.last_composed_size else {
+            return self.invalidate_pane_surface();
+        };
+        let target = self.surface_size(cols, rows);
+        let Some(surface) = self.pane_surface.as_ref() else {
+            return;
+        };
+        if (surface.frame.width, surface.frame.height) == (target.cols, target.rows) {
+            self.pane_surface_resize_target = None;
+            return;
+        }
+        self.pane_surface_resize_target = Some(target);
         self.pending_pane_surface = None;
         self.hits = ShellHitMap::default();
         self.host_mouse_pixels = None;
