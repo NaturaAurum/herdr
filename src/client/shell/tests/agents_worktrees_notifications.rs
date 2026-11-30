@@ -1833,7 +1833,7 @@ fn hit_ids(state: &ClientShellState) -> Vec<&str> {
 const SPACES: crate::config::AgentPanelSortConfig = crate::config::AgentPanelSortConfig::Spaces;
 
 #[test]
-fn root_worktree_groups_flatten_descendants_without_changing_focus_targets() {
+fn root_worktree_shows_parent_hierarchy_without_changing_focus_targets() {
     let mut snapshot = grouped_agents_snapshot(
         &[("other", None), ("child", None), ("leaf", Some("child"))],
         &[
@@ -1858,11 +1858,12 @@ fn root_worktree_groups_flatten_descendants_without_changing_focus_targets() {
     let (y, x) = find(&lines, agent_panel_start(&lines), "client-shell");
     assert_eq!(find(&lines, y, "first"), (y + 1, x + 2));
     assert!(!lines[y + 1].contains("client-shell"));
-    assert_eq!(find(&lines, y, "second"), (y + 2, x + 2));
-    assert!(lines[y + 2].contains("fix/a"));
-    assert_eq!(find(&lines, y, "third"), (y + 3, x + 2));
-    assert!(lines[y + 3].contains("fix/b"));
-    assert_eq!(find(&lines, y, "title-other"), (y + 4, x));
+    assert_eq!(find(&lines, y, "title-child"), (y + 2, x + 2));
+    assert_eq!(find(&lines, y, "second"), (y + 3, x + 4));
+    assert!(lines[y + 3].contains("fix/a"));
+    assert_eq!(find(&lines, y, "third"), (y + 4, x + 4));
+    assert!(lines[y + 4].contains("fix/b"));
+    assert_eq!(find(&lines, y, "title-other"), (y + 5, x));
     assert_eq!(hit_ids(&state), ["p1", "p2", "p3", "p4"]);
     let mut input = ClientShellInput::default();
     state.record_binding(
@@ -1882,6 +1883,38 @@ fn root_worktree_groups_flatten_descendants_without_changing_focus_targets() {
     })]);
     state.compose(106, 30).expect("folded roots");
     assert_eq!(hit_ids(&state), ["p4"]);
+}
+
+#[test]
+fn root_worktree_folds_agentless_ancestors_without_hiding_siblings() {
+    let snapshot = grouped_agents_snapshot(
+        &[
+            ("parent", Some("ws_1")),
+            ("middle", Some("parent")),
+            ("leaf", Some("middle")),
+            ("empty", Some("ws_1")),
+            ("sibling", Some("ws_1")),
+        ],
+        &[
+            ("leaf-pane", "leaf", "worker", AgentStatus::Working, 1),
+            ("sibling-pane", "sibling", "other", AgentStatus::Idle, 2),
+        ],
+    );
+    let roots = crate::config::AgentPanelSortConfig::RootWorktree;
+    let key = agent_sidebar::agent_fold_key_for(&snapshot, "leaf", roots).unwrap();
+    assert_eq!(
+        Some(&key),
+        agent_sidebar::agent_fold_key_for(&snapshot, "middle", roots).as_ref()
+    );
+    let (mut state, lines) = agent_sidebar_lines(snapshot, roots);
+    let (y, x) = find(&lines, agent_panel_start(&lines), "client-shell");
+    assert_eq!(find(&lines, y, "title-parent"), (y + 1, x + 2));
+    assert_eq!(find(&lines, y, "title-middle"), (y + 2, x + 4));
+    assert_eq!(find(&lines, y, "worker"), (y + 3, x + 6));
+    assert!(!lines[y..].iter().any(|l| l.contains("title-empty")));
+    state.collapsed_groups.insert(key);
+    state.compose(106, 30).unwrap();
+    assert_eq!(hit_ids(&state), ["sibling-pane"]);
 }
 
 #[test]
