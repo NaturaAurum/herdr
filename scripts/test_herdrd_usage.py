@@ -21,6 +21,9 @@ class ForkUsageTest(unittest.TestCase):
                 "groups": [{"name": "Gemini Models", "buckets": [{
                     "window": "weekly", "remaining_fraction": 0.75,
                     "reset_time": "2030-01-01T00:00:00Z",
+                }]}, {"name": "Claude and GPT models", "buckets": [{
+                    "window": "5h", "remaining_fraction": 0.5,
+                    "reset_time": "1970-01-01T00:00:00Z",
                 }]}],
             }}}
             reply = home / "agy-response.json"
@@ -45,7 +48,11 @@ class ForkUsageTest(unittest.TestCase):
             usage("refresh", account)
             path = config / "herdrd/usage/reports" / f"{account}.json"
             before = json.loads(path.read_text())
-            self.assertEqual(before["limits"][0]["used"], 25)
+            limits = {limit["name"]: limit for limit in before["limits"]}
+            self.assertEqual(limits["Gemini 1w"]["used"], 25)
+            self.assertEqual(limits["Gemini 1w"]["resets_at"], "2030-01-01T00:00:00Z")
+            self.assertEqual(limits["Claude/GPT 5h"]["used"], 50)
+            self.assertFalse(limits["Claude/GPT 5h"].get("resets_at"))
             reply.unlink()
             usage("refresh", account, ok=False)
             after = json.loads(path.read_text())

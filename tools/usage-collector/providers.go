@@ -798,6 +798,10 @@ func parseAntigravity(body []byte) (Service, error) {
 			default:
 				continue
 			}
+			// agy uses the Unix epoch when this bucket has no reset time.
+			if b.Reset.Equal(time.Unix(0, 0)) {
+				b.Reset = time.Time{}
+			}
 			s.Limits = append(s.Limits, Limit{name + " " + window, 100 - *b.Left*100, b.Reset})
 		}
 	}
