@@ -212,9 +212,9 @@ impl<T> Feed<T> {
     fn due(&self, now: Instant, context: Option<&PathBuf>, ttl: Duration) -> bool {
         self.inflight.is_none()
             && (self.context.as_ref() != context
-                || !self
+                || self
                     .loaded_at
-                    .is_some_and(|at| now.duration_since(at) < ttl))
+                    .is_none_or(|at| now.duration_since(at) >= ttl))
     }
 
     fn begin(&mut self, seq: u64, now: Instant, context: Option<PathBuf>) {
@@ -676,7 +676,12 @@ impl InspectorState {
             let rect = Rect::new(x, y, *width, 1);
             put_text(buffer, x, y, 1, "●", base.fg(account.color));
             let label_width = width.saturating_sub(2);
-            let label = compact_account_label(&account.summary, label_width);
+            let label = compact_account_label(
+                &account.summary,
+                account.provider,
+                &account.status,
+                label_width,
+            );
             put_text(buffer, x + 2, y, label_width, &label, style);
             hits.footer_actions
                 .push((rect, InspectorAction::FocusAccount(account.id.clone())));
@@ -921,20 +926,28 @@ fn active_style(palette: &Palette) -> Style {
         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
 }
 
-/// Keep the account number and quota visible when there isn't room for the provider name.
-fn compact_account_label(summary: &str, width: u16) -> Cow<'_, str> {
+fn compact_account_label<'a>(
+    summary: &'a str,
+    provider: &str,
+    status: &str,
+    width: u16,
+) -> Cow<'a, str> {
     if display_width(summary) <= width {
         return fit(summary, width);
     }
-    if let Some((provider, suffix)) = summary.split_once(" #") {
-        let suffix_width = display_width(suffix).saturating_add(1);
-        if suffix_width >= width {
-            return fit(&summary[provider.len() + 1..], width);
-        }
-        let prefix = fit(provider, width - suffix_width);
-        return Cow::Owned(format!("{prefix}#{suffix}"));
+    let short = summary
+        .strip_prefix(provider)
+        .unwrap_or(summary)
+        .trim_start();
+    if display_width(short) <= width {
+        return fit(short, width);
     }
-    fit(summary, width)
+    let name = short.strip_suffix(status).unwrap_or(short).trim_end();
+    let name_width = width.saturating_sub(display_width(status) + 1);
+    if name_width < 2 {
+        return fit(short, width);
+    }
+    Cow::Owned(format!("{} {status}", fit(name, name_width)))
 }
 
 fn context_name(context: &Result<PathBuf, String>) -> String {
@@ -1381,6 +1394,7 @@ mod tests {
         Account {
             id: id.into(),
             summary: summary.into(),
+            status: summary.split_whitespace().last().unwrap_or("").into(),
             provider: "Claude",
             color: ratatui::style::Color::Magenta,
             heading: format!("#{id} · pro · cli"),
@@ -1626,15 +1640,19 @@ mod tests {
 
     #[test]
     fn compact_footer_keeps_account_and_quota_before_provider_name() {
+        let label = "Google Antigravity Work Profile 9%";
         assert_eq!(
-            compact_account_label("Google Antigravity #2 9%", 10),
-            "Goog…#2 9%"
+            compact_account_label(label, "Google Antigravity", "9%", 16),
+            "Work Profile 9%"
         );
         assert_eq!(
-            compact_account_label("Claude #2 9% stale", 11),
-            "#2 9% stale"
+            compact_account_label(label, "Google Antigravity", "9%", 10),
+            "Work P… 9%"
         );
-        assert_eq!(compact_account_label("Claude #2 9% stale", 8), "#2 9% s…");
+        assert_eq!(
+            compact_account_label("Claude 팀 9% stale", "Claude", "9% stale", 11),
+            "팀 9% stale"
+        );
     }
 
     #[test]

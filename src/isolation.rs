@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn official_updates_are_off() {
-        assert!(!OFFICIAL_UPDATES_ENABLED);
+        const { assert!(!OFFICIAL_UPDATES_ENABLED) };
         let err = crate::update::self_update(Default::default()).unwrap_err();
         assert!(err.starts_with("self-update is disabled"), "{err}");
         assert!(

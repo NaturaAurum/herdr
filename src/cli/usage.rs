@@ -4,7 +4,7 @@ use std::io::{self, Read};
 
 pub(super) fn command() -> Command {
     Command::new("usage")
-        .about("Manage herdrd-owned usage accounts; shared accounts are read-only")
+        .about("Manage usage accounts linked to herdrd")
         .subcommand_required(true)
         .subcommand(Command::new("list").about("List herdrd-owned account IDs"))
         .subcommand(
@@ -13,8 +13,15 @@ pub(super) fn command() -> Command {
                 .arg(Arg::new("account").required(true)),
         )
         .subcommand(
+            Command::new("label")
+                .about("Name a linked account in the footer and Usage panel (empty to reset)")
+                .arg(Arg::new("account").required(true))
+                .arg(Arg::new("name").required(true)),
+        )
+        .subcommand(
             Command::new("link")
-                .about("Link a separate account for this fork")
+                .about("Connect an account for automatic usage refresh")
+                .after_help("Claude, Codex, OpenCode and Grok use separate fork logins. Cursor needs an explicit session token. Antigravity uses the current agy login.")
                 .arg(Arg::new("provider").required(true).value_parser([
                     "claude",
                     "codex",
@@ -57,6 +64,10 @@ pub(super) fn run(args: &[String]) -> io::Result<i32> {
         Some(("refresh", m)) => {
             usage::refresh(m.get_one::<String>("account").expect("required account"))
         }
+        Some(("label", m)) => usage::label(
+            m.get_one::<String>("account").expect("required account"),
+            m.get_one::<String>("name").expect("required name"),
+        ),
         Some(("report", m)) => {
             let mut json = String::new();
             io::stdin().take(1_048_577).read_to_string(&mut json)?;

@@ -103,7 +103,7 @@ fn spawn_server_with_path(
     fs::create_dir_all(runtime_dir).unwrap();
     register_runtime_dir(runtime_dir);
     fs::write(
-        config_home.join("herdr/config.toml"),
+        config_home.join("herdrd/config.toml"),
         "onboarding = false\n",
     )
     .unwrap();

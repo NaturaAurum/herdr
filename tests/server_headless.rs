@@ -108,7 +108,7 @@ fn spawn_server(
     fs::create_dir_all(runtime_dir).unwrap();
     register_runtime_dir(runtime_dir);
     fs::write(
-        config_home.join("herdr/config.toml"),
+        config_home.join("herdrd/config.toml"),
         "onboarding = false\n",
     )
     .unwrap();
@@ -280,6 +280,7 @@ fn server_cleans_up_stale_client_socket() {
     let client_socket = config_home.join("herdrd").join("herdr-client.sock");
 
     // Create a stale client socket file (simulating a crashed server).
+    fs::create_dir_all(config_home.join("herdrd")).unwrap();
     fs::create_dir_all(&runtime_dir).unwrap();
     register_runtime_dir(&runtime_dir);
     {

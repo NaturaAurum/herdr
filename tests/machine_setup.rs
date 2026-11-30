@@ -345,12 +345,13 @@ fn machine_add_accepts_help_argument_order() {
 }
 
 #[test]
-fn machine_add_fresh_host_offers_installation_and_cancellation_saves_nothing() {
+fn machine_add_fresh_host_never_installs_and_saves_nothing() {
     let result = setup("missing", "n\n", false);
     assert_eq!(result.probes, "platform\ncandidates\n", "{}", result.output);
-    assert_eq!(result.prompts, 1, "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
+    assert!(!result.success, "{}", result.output);
     assert!(
-        result.output.contains("installation cancelled"),
+        result.output.contains("machine was not saved"),
         "{}",
         result.output
     );
@@ -374,8 +375,11 @@ fn machine_setup_accepts_a_native_windows_probe_without_a_posix_probe() {
     let order: Vec<&str> = result.command_order.lines().collect();
     assert_eq!(order.first().copied(), Some("windows"), "{}", result.output);
     assert!(!order.contains(&"posix-probe"), "{}", result.output);
+    assert!(!result.success, "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
+    assert!(result.actions.is_empty(), "{}", result.output);
     assert!(
-        result.output.contains("installation cancelled"),
+        result.output.contains("machine was not saved"),
         "{}",
         result.output
     );
@@ -566,18 +570,13 @@ fn machine_add_reports_strict_host_key_failure() {
 }
 
 #[test]
-fn machine_setup_old_install_requires_one_explicit_stop_approval() {
+fn machine_setup_old_install_is_never_updated_or_stopped() {
     let result = setup("old", "y\n", false);
-    assert_eq!(result.prompts, 1, "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
+    assert!(!result.success, "{}", result.output);
+    assert!(result.actions.is_empty(), "{}", result.output);
     assert!(
-        result
-            .output
-            .contains("This stops active remote pane processes"),
-        "{}",
-        result.output
-    );
-    assert_eq!(
-        result.actions, "install\nstop\nstart\n",
+        result.output.contains("machine was not saved"),
         "{}",
         result.output
     );

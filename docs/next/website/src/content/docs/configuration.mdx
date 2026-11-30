@@ -15,9 +15,17 @@ To copy the official default session's last saved layout into a new, stopped for
 
 The imported layout starts panes as shells, without their saved launch commands. Agent names and resume references or commands are stored separately in `pending-agents.json` inside the destination session directory; treat this file as private. Opening `herdrd --session from-official` does not replay those records. Before resuming an agent manually, stop the old copy of that conversation. Importing does not stop or modify the official session.
 
-On desktop, click an account at the right end of the footer to see its limits, reset times and tickets. `+N` opens accounts that did not fit. Shared accounts are read-only: their figures come from the official `ai-usage` plugin's last saved report. If that plugin stops updating, the figures become stale. A missing report is not zero usage. Run `herdrd usage --help` to manage separate fork accounts.
+On desktop, click an account at the right end of the footer to see its limits, reset times and tickets. `+N` opens accounts that did not fit. Only accounts in this fork's registry appear. Herdrd does not read accounts or reports from the official `ai-usage` plugin, even when no fork accounts are linked. Run `herdrd usage list` to see your account IDs.
 
-The footer shows the percentage remaining. In the Usage panel, the filled part of each bar shows the percentage **used**; the number beside it shows the percentage **left**. The bar turns yellow at 70% used and red at 90%. A stale report keeps its last known value even after its reset time passes. The footer and panel use the sidebar background. Service markers use the plugin's colors, including overrides from its `colors.json`.
+The footer and Usage panel show the linked account's email when available, or its local account ID otherwise. To show a nickname instead, run `herdrd usage label claude-1 "Work"`. Use the ID printed by `herdrd usage list`. An empty nickname (`""`) restores the automatic name. A refresh can update the email without changing the account ID or requiring a new login. Display emails are stored in the local fork usage reports.
+
+For the macOS development build, run `just herdrd-dev` from the fork checkout. This builds both `target/debug/herdrd` and its usage collector. It does not install a release or require the official plugin to be running.
+
+Use `herdrd-dev usage link claude` and complete the sign-in. The command prints the new account ID. Use `herdrd-dev usage refresh <account-id>` to fetch immediately. With the footer and Usage section enabled, the development client refreshes accounts even when the right panel is closed. OpenCode Go (`opencode`) and Codex refresh about once a minute; Claude, Cursor, Grok and Antigravity refresh about every five minutes. A failed fetch keeps the last known limits. If the provider sets a retry time, manual refresh also waits.
+
+Claude, Codex, OpenCode and Grok use separate fork logins. For Cursor, supply the session token when linking, not as a command-line argument. Antigravity uses the current `agy` login and supports one linked account. Codex reads quota without redeeming reset tickets.
+
+The footer shows the percentage remaining. In the Usage panel, the filled part of each bar shows the percentage **used**; the number beside it shows the percentage **left**. The bar turns yellow at 70% used and red at 90%. A stale report keeps its last known value even after its reset time passes. The footer and panel use the sidebar background. To override a service marker color, set its provider key in `usage/colors.json` under the fork's config directory.
 
 Click **GH** to inspect the focused local checkout's pull request. The panel groups the PR stack, CI checks, review threads and comments. A check's symbol and color show its status. Press `Enter` on a link to open it in your browser.
 

@@ -79,9 +79,9 @@ pub(crate) struct Account {
     pub id: String,
     /// Compact footer text only.
     pub summary: String,
+    pub status: String,
     pub provider: &'static str,
     pub color: ratatui::style::Color,
-    /// Nonsecret account label such as `#1 · plan · cli`; never an email.
     pub heading: String,
     pub rows: Vec<UsageDetail>,
 }

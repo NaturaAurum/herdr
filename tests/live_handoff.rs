@@ -64,7 +64,7 @@ fn spawn_server_with_env(
     fs::create_dir_all(config_home.join("herdrd")).unwrap();
     fs::create_dir_all(runtime_dir).unwrap();
     fs::write(
-        config_home.join("herdr/config.toml"),
+        config_home.join("herdrd/config.toml"),
         "onboarding = false\n",
     )
     .unwrap();
