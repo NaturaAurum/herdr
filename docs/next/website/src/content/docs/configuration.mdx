@@ -23,6 +23,8 @@ For the macOS development build, run `just herdrd-dev` from the fork checkout. T
 
 Use `herdrd-dev usage link claude` and complete the sign-in. The command prints the new account ID. Use `herdrd-dev usage refresh <account-id>` to fetch immediately. With the footer and Usage section enabled, the development client refreshes accounts even when the right panel is closed. OpenCode Go (`opencode`) and Codex refresh about once a minute; Claude, Cursor, Grok and Antigravity refresh about every five minutes. A failed fetch keeps the last known limits. If the provider sets a retry time, manual refresh also waits.
 
+If Usage shows `login expired`, use `herdrd usage relink <account-id>` instead of `link`. Sign in to the same provider account. Herdrd keeps the ID and nickname, and checks usage again without creating another entry. A provider rate limit still applies. For the development installation, use `herdrd-dev` instead of `herdrd`. Relinking does not merge entries that already exist.
+
 Claude, Codex, OpenCode and Grok use separate fork logins. For Cursor, supply the session token when linking, not as a command-line argument. Antigravity uses the current `agy` login and supports one linked account. Codex reads quota without redeeming reset tickets.
 
 The footer shows the percentage remaining. In the Usage panel, the filled part of each bar shows the percentage **used**; the number beside it shows the percentage **left**. The bar turns yellow at 70% used and red at 90%. A stale report keeps its last known value even after its reset time passes. The footer and panel use the sidebar background. To override a service marker color, set its provider key in `usage/colors.json` under the fork's config directory.

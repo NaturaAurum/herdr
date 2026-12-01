@@ -20,7 +20,7 @@ pub(super) fn command() -> Command {
         )
         .subcommand(
             Command::new("link")
-                .about("Connect an account for automatic usage refresh")
+                .about("Connect a new account for automatic usage refresh")
                 .after_help("Claude, Codex, OpenCode and Grok use separate fork logins. Cursor needs an explicit session token. Antigravity uses the current agy login.")
                 .arg(Arg::new("provider").required(true).value_parser([
                     "claude",
@@ -30,6 +30,11 @@ pub(super) fn command() -> Command {
                     "cursor",
                     "antigravity",
                 ])),
+        )
+        .subcommand(
+            Command::new("relink")
+                .about("Sign in again and refresh usage without changing the account ID or label")
+                .arg(Arg::new("account").required(true)),
         )
         .subcommand(
             Command::new("report")
@@ -60,6 +65,10 @@ pub(super) fn run(args: &[String]) -> io::Result<i32> {
         Some(("link", m)) => {
             usage::link(m.get_one::<String>("provider").expect("required provider"))
                 .map(|id| println!("{id}"))
+        }
+        Some(("relink", m)) => {
+            let id = m.get_one::<String>("account").expect("required account");
+            usage::relink(id).map(|()| println!("{id}"))
         }
         Some(("refresh", m)) => {
             usage::refresh(m.get_one::<String>("account").expect("required account"))

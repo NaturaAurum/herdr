@@ -146,6 +146,10 @@ pub(crate) fn link(provider: &str) -> Result<String, String> {
     with_tools(|t| link_in(&fork_root(), provider, Some(t)))
 }
 
+pub(crate) fn relink(id: &str) -> Result<(), String> {
+    with_tools(|t| refresh_account(&fork_root(), id, t, Refresh::Relink, now_secs))
+}
+
 /// Replaces a manual (not helper-linked) non-codex fork-owned account's report with
 /// user-supplied nonsecret JSON:
 /// `{"plan":"Pro","limits":[{"name":"5h","used":42,"resets_at":"2026-01-01T00:00:00Z"}],
@@ -366,8 +370,11 @@ fn remove_slot(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Per-account lock so two clients never run a rotating-token refresh at once.
+/// Serializes sign-in, refresh and removal for one account without blocking other accounts.
 fn account_lock(root: &Path, id: &str, wait: bool) -> Result<fs::File, String> {
+    if !safe_id(id) {
+        return Err("no such fork-owned account".into());
+    }
     let dir = root.join("locks");
     ensure_real_dir(&dir)?;
     let path = dir.join(format!("{id}.lock"));
@@ -385,7 +392,7 @@ fn account_lock(root: &Path, id: &str, wait: bool) -> Result<fs::File, String> {
         file.lock().map_err(|_| "cannot lock account".to_owned())?;
     } else {
         file.try_lock()
-            .map_err(|_| "another refresh is running".to_owned())?;
+            .map_err(|_| "another account operation is running".to_owned())?;
     }
     Ok(file)
 }
@@ -439,23 +446,10 @@ fn remove_in(root: &Path, id: &str, tools: Option<Tools>) -> Result<(), String> 
     ensure_real_dir(&root.join("accounts"))?;
     ensure_real_dir(&root.join("reports"))?;
     let missing = "no such fork-owned account";
-    if !safe_id(id) {
-        return Err(missing.into());
-    }
-    let account = load_fork(root)?
-        .into_iter()
-        .find(|a| a.id == id)
-        .ok_or(missing)?;
-    // Use the same lock order as refresh: account first, registry second.
-    let _busy = account
-        .collector
-        .then(|| account_lock(root, id, true))
-        .transpose()?;
+    let _busy = account_lock(root, id, true)?;
     let _guard = lock(root)?;
     let mut accounts = load_fork(root)?;
-    if !accounts.iter().any(|a| a.id == id) {
-        return Err(missing.into());
-    }
+    let account = accounts.iter().find(|a| a.id == id).ok_or(missing)?;
     let dir = account_dir(root, id);
     let is_real_dir = fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
     if let Some(t) = tools.filter(|_| is_real_dir) {
@@ -567,32 +561,40 @@ fn refresh_due(root: &Path, tools: Tools, now: i64) {
     std::thread::scope(|s| {
         for id in &ids {
             s.spawn(move || {
-                let _ = refresh_account(root, id, tools, now, false);
+                let _ = refresh_account(root, id, tools, Refresh::Automatic, || now);
             });
         }
     });
 }
 
 fn refresh_in(root: &Path, id: &str, tools: Tools, now: i64) -> Result<(), String> {
-    refresh_account(root, id, tools, now, true)
+    refresh_account(root, id, tools, Refresh::Manual, || now)
 }
 
-/// `force` is a manual refresh: it skips the TTL but still honors a stored Retry-After.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    Automatic,
+    Manual,
+    Relink,
+}
+
 fn refresh_account(
     root: &Path,
     id: &str,
     tools: Tools,
-    now: i64,
-    force: bool,
+    mode: Refresh,
+    now: impl FnOnce() -> i64,
 ) -> Result<(), String> {
     ensure_real_dir(root)?;
     ensure_real_dir(&root.join("accounts"))?;
     ensure_real_dir(&root.join("reports"))?;
+    let _busy = account_lock(root, id, mode == Refresh::Relink)?;
     let account = load_fork(root)?
         .into_iter()
         .find(|a| a.id == id)
         .ok_or_else(|| "no such fork-owned account".to_string())?;
-    if account.provider != "codex" && !account.collector {
+    let automatic = account.provider == "codex" || account.collector;
+    if !automatic && mode != Refresh::Relink {
         return Err(format!(
             "{} has no automatic refresh; use report",
             account.provider
@@ -602,66 +604,74 @@ fn refresh_account(
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         return Err("account directory missing".into());
     }
-    if account.provider != "codex" {
-        return refresh_collector(root, &account, &dir, tools, now, force);
-    }
-    let fresh = fetch_codex(tools.codex, &dir, now);
-    let _guard = lock(root)?;
-    if !load_fork(root)?.iter().any(|a| a.id == id) {
-        return Err("no such fork-owned account".into());
-    }
-    match fresh {
-        Ok(mut r) => {
-            keep_identity(&mut r, read_report(root, id).as_ref());
-            write_report(root, id, &r)
+    if mode == Refresh::Relink {
+        if !login(tools, &account.provider, &dir) {
+            return Err(format!("sign-in did not complete for {id}"));
         }
-        Err(e) => {
-            // Keep the last good limits and their fetched_at so they render as stale.
-            let mut r = read_report(root, id).unwrap_or_default();
-            r.err = e.clone();
-            r.retry_until = format_rfc3339(now + FAILURE_RETRY_SECS);
-            write_report(root, id, &r)?;
-            Err(e)
+        if !automatic {
+            // Upgrade a manual entry only after sign-in. Keep any concurrent label edit.
+            let _guard = lock(root)?;
+            let mut accounts = load_fork(root)?;
+            accounts
+                .iter_mut()
+                .find(|a| a.id == id)
+                .ok_or("no such fork-owned account")?
+                .collector = true;
+            save_fork(root, &accounts)?;
         }
+    }
+    let result = refresh_limits(root, &account, &dir, tools, now(), mode);
+    if mode == Refresh::Relink {
+        result.map_err(|e| format!("signed in to {id}, but could not refresh usage: {e}"))
+    } else {
+        result
     }
 }
 
-fn refresh_collector(
+fn refresh_limits(
     root: &Path,
     account: &ForkAccount,
     dir: &Path,
     tools: Tools,
     now: i64,
-    force: bool,
+    mode: Refresh,
 ) -> Result<(), String> {
     let id = &account.id;
-    let _busy = account_lock(root, id, false)?;
     let last = read_report(root, id);
     let retry = last
         .as_ref()
+        .filter(|r| {
+            account.provider != "codex"
+                && !(mode == Refresh::Relink
+                    && matches!(
+                        public_error(&r.err).as_str(),
+                        "login expired" | "HTTP 401" | "HTTP 403"
+                    ))
+        })
         .and_then(|r| parse_rfc3339(&r.retry_until))
         .filter(|t| *t > now);
     if let Some(t) = retry {
-        return if force {
+        return if mode != Refresh::Automatic {
             Err(format!("refresh paused; retry in {}", until(t - now)))
         } else {
             Ok(())
         };
     }
-    if !force && !due(last.as_ref(), ttl_secs(&account.provider), now) {
+    if mode == Refresh::Automatic && !due(last.as_ref(), ttl_secs(&account.provider), now) {
         return Ok(());
     }
-    let fresh = fetch_collector(
-        tools.collector,
-        dir,
-        &account.provider,
-        now,
-        COLLECTOR_DEADLINE,
-    );
+    let fresh = if account.provider == "codex" {
+        fetch_codex(tools.codex, dir, now).map_err(|e| (e, FAILURE_RETRY_SECS))
+    } else {
+        fetch_collector(
+            tools.collector,
+            dir,
+            &account.provider,
+            now,
+            COLLECTOR_DEADLINE,
+        )
+    };
     let _guard = lock(root)?;
-    if !load_fork(root)?.iter().any(|a| a.id == *id) {
-        return Err("no such fork-owned account".into());
-    }
     match fresh {
         Ok(mut r) => {
             keep_identity(&mut r, last.as_ref());
@@ -1050,7 +1060,7 @@ fn render(
                 warning: false,
             }],
         ),
-        Some(r) => view(r, account.collector || account.provider == "codex", now),
+        Some(r) => view(r, account, now),
     };
     Account {
         id,
@@ -1070,8 +1080,8 @@ fn plan_label(plan: &str) -> String {
 
 /// Footer tail and detail rows. An ended quota window keeps its last reported value
 /// and is marked stale; it is never shown as freshly full.
-fn view(r: &Report, auto: bool, now: i64) -> (String, Vec<UsageDetail>) {
-    let stale_after = if auto {
+fn view(r: &Report, account: &ForkAccount, now: i64) -> (String, Vec<UsageDetail>) {
+    let stale_after = if account.collector || account.provider == "codex" {
         AUTO_STALE_SECS
     } else {
         MANUAL_STALE_SECS
@@ -1116,11 +1126,15 @@ fn view(r: &Report, auto: bool, now: i64) -> (String, Vec<UsageDetail>) {
     let no_data = limits.is_empty() && r.err.is_empty() && r.tickets.is_none();
     let mut rows = Vec::new();
     if !r.err.is_empty() {
-        let mut text = format!("⚠ {}", public_error(&r.err));
+        let error = public_error(&r.err);
+        let mut text = format!("⚠ {error}");
         if let Some(t) = parse_rfc3339(&r.retry_until).filter(|t| *t > now) {
             text.push_str(&format!(" · retry in {}", until(t - now)));
         }
         rows.push(note(text, true));
+        if error == "login expired" {
+            rows.push(note(format!("herdrd usage relink {}", account.id), false));
+        }
     }
     if !no_data && (stale_age || (!r.err.is_empty() && !limits.is_empty())) {
         rows.push(note(
@@ -1781,6 +1795,45 @@ mod inspector_usage_tests {
 
     #[cfg(unix)]
     #[test]
+    fn inspector_usage_relink_recovers_expired_slot_without_replacing_it() {
+        let fork = tmp("relink");
+        let good = fake_collector(&fork, true, FETCH_OK);
+        let expired = fake_collector(
+            &fork,
+            false,
+            r#"echo '{"err":"login expired","retry_after_seconds":3600}'"#,
+        );
+        let other = link_in(&fork, "claude", Some(helper(&good))).unwrap();
+        let id = link_in(&fork, "claude", Some(helper(&good))).unwrap();
+        label_in(&fork, &id, "Work").unwrap();
+        refresh_in(&fork, &id, helper(&good), NOW).unwrap();
+        assert!(refresh_in(&fork, &id, helper(&expired), NOW + 1).is_err());
+        let before = read_report(&fork, &id).unwrap();
+        let hint = format!("herdrd usage relink {id}");
+        assert!(collect(&fork, NOW + 2)
+            .unwrap()
+            .iter()
+            .any(|a| text(a).contains(&hint)));
+
+        assert!(
+            refresh_account(&fork, &id, helper(&expired), Refresh::Relink, || NOW + 2).is_err()
+        );
+        assert_eq!(read_report(&fork, &id), Some(before));
+        assert_eq!(calls(&fork, "unlink"), 0);
+        refresh_account(&fork, &id, helper(&good), Refresh::Relink, || NOW + 3).unwrap();
+        assert_eq!(owned_in(&fork), [other.clone(), id.clone()]);
+        assert!(read_report(&fork, &other).is_none());
+        let after = read_report(&fork, &id).unwrap();
+        assert_eq!(after.fetched_at, format_rfc3339(NOW + 3));
+        assert!(after.err.is_empty() && after.retry_until.is_empty());
+        assert!(collect(&fork, NOW + 3)
+            .unwrap()
+            .iter()
+            .any(|a| a.summary == "Claude Work 60%"));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn inspector_usage_antigravity_is_linked_once_per_fork() {
         let fork = tmp("agy");
         let h = fake_collector(&fork, true, FETCH_OK);
@@ -1848,6 +1901,12 @@ mod inspector_usage_tests {
         // Manual and automatic refresh inside the window never reach the helper.
         let err = refresh_in(&fork, "cursor-1", helper(&good), NOW + 500).unwrap_err();
         assert!(err.contains("retry in"), "{err}");
+        assert!(
+            refresh_account(&fork, "cursor-1", helper(&good), Refresh::Relink, || NOW
+                + 500)
+            .unwrap_err()
+            .contains("refresh paused")
+        );
         refresh_due(&fork, helper(&good), NOW + 500);
         assert_eq!(calls(&fork, "fetch"), before + 1);
         assert_eq!(
