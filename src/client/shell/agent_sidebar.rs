@@ -63,7 +63,7 @@ pub(super) struct GroupedAgent<'a> {
     pub(super) depth: usize,
     /// Set on the first agent of a workspace that has descendants with agents.
     pub(super) fold: Option<AgentFold>,
-    /// Source workspace branch or label of a `RootWorktree` descendant's agent.
+    /// Root Space label, or the source branch or Space label for a descendant.
     pub(super) origin: Option<&'a str>,
 }
 
@@ -127,7 +127,7 @@ struct RootNode {
     parent: Option<usize>, // Index in the preorder layout, not the snapshot.
     depth: usize,
     has_agents: bool,
-    heading: bool,
+    has_populated_children: bool,
 }
 
 /// Keep the visible ancestry even when a parent has no agents of its own.
@@ -165,7 +165,7 @@ fn root_layout(parents: &[Option<usize>], has_agents: impl Fn(usize) -> bool) ->
                 parent,
                 depth: parent.map_or(0, |p| nodes[p].depth + 1),
                 has_agents: populated,
-                heading: parent.is_none() && populated,
+                has_populated_children: false,
             });
             stack.extend(
                 children[next]
@@ -176,9 +176,9 @@ fn root_layout(parents: &[Option<usize>], has_agents: impl Fn(usize) -> bool) ->
         }
     }
     for i in (0..nodes.len()).rev() {
-        if nodes[i].has_agents || nodes[i].heading {
+        if nodes[i].has_agents || nodes[i].has_populated_children {
             if let Some(parent) = nodes[i].parent {
-                nodes[parent].heading = true;
+                nodes[parent].has_populated_children = true;
             }
         }
     }
@@ -201,39 +201,44 @@ fn root_rows<'a>(
             folded_at = None;
         }
         let workspace = &snapshot.workspaces[node.workspace];
-        if folded_at.is_none() && node.heading {
+        let mut fold = (folded_at.is_none() && node.has_populated_children).then(|| {
             let key = root_fold_key(&workspace.workspace_id);
             let folded = collapsed.is_some_and(|keys| keys.contains(&key));
-            out.push(GroupedRow::Heading(AgentHeading {
-                label: &workspace.label,
-                depth: node.depth,
-                fold: AgentFold {
-                    key,
-                    collapsed: folded,
-                },
-            }));
-            if folded {
-                folded_at = Some(node.depth);
+            AgentFold {
+                key,
+                collapsed: folded,
             }
-        }
+        });
+        let collapse_children = fold.as_ref().is_some_and(|f| f.collapsed);
         if node.has_agents && index[workspace.workspace_id.as_str()] == node.workspace {
-            let origin = node.parent.map(|_| {
+            let origin = if node.parent.is_some() {
                 workspace
                     .branch
                     .as_deref()
                     .filter(|branch| !branch.is_empty())
                     .unwrap_or(&workspace.label)
-            });
+            } else {
+                &workspace.label
+            };
             for agent in &by_workspace[workspace.workspace_id.as_str()] {
                 if folded_at.is_none() || agent.focused {
                     out.push(GroupedRow::Agent(GroupedAgent {
                         agent,
-                        depth: folded_at.map_or(node.depth + usize::from(node.heading), |d| d + 1),
-                        fold: None,
-                        origin,
+                        depth: folded_at.map_or(node.depth, |d| d + 1),
+                        fold: fold.take(),
+                        origin: Some(origin),
                     }));
                 }
             }
+        } else if let Some(fold) = fold {
+            out.push(GroupedRow::Heading(AgentHeading {
+                label: &workspace.label,
+                depth: node.depth,
+                fold,
+            }));
+        }
+        if collapse_children {
+            folded_at = Some(node.depth);
         }
     }
     for agent in &snapshot.agents {
@@ -408,7 +413,7 @@ pub(super) fn agent_fold_key_for(
             by_workspace.contains_key(snapshot.workspaces[i].workspace_id.as_str())
         });
         let mut node = nodes.iter().find(|node| node.workspace == target)?;
-        while !node.heading {
+        while !node.has_populated_children {
             node = &nodes[node.parent?];
         }
         return Some(root_fold_key(

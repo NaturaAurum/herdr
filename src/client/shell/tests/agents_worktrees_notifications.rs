@@ -1841,6 +1841,7 @@ fn root_worktree_shows_parent_hierarchy_without_changing_focus_targets() {
             ("p3", "leaf", "third", AgentStatus::Blocked, 3),
             ("p2", "child", "second", AgentStatus::Idle, 2),
             ("p1", "ws_1", "first", AgentStatus::Done, 1),
+            ("p5", "ws_1", "peer", AgentStatus::Idle, 5),
         ],
     );
     for index in [0, 2] {
@@ -1855,19 +1856,24 @@ fn root_worktree_shows_parent_hierarchy_without_changing_focus_targets() {
     snapshot.workspaces[3].label = "fix/b".into();
     let (mut state, lines) =
         agent_sidebar_lines(snapshot, crate::config::AgentPanelSortConfig::RootWorktree);
-    let (y, x) = find(&lines, agent_panel_start(&lines), "client-shell");
-    assert_eq!(find(&lines, y, "first"), (y + 1, x + 2));
-    assert!(!lines[y + 1].contains("client-shell"));
-    assert_eq!(find(&lines, y, "title-child"), (y + 2, x + 2));
-    assert_eq!(find(&lines, y, "second"), (y + 3, x + 4));
-    assert!(lines[y + 3].contains("fix/a"));
-    assert_eq!(find(&lines, y, "third"), (y + 4, x + 4));
-    assert!(lines[y + 4].contains("fix/b"));
-    assert_eq!(find(&lines, y, "title-other"), (y + 5, x));
-    assert_eq!(hit_ids(&state), ["p1", "p2", "p3", "p4"]);
+    let start = agent_panel_start(&lines);
+    let (y, x) = find(&lines, start, "first");
+    assert!(!lines[start..y]
+        .iter()
+        .any(|line| line.contains("client-shell")));
+    assert!(lines[y].contains("client-shell") && lines[y].contains('▾'));
+    assert_eq!(find(&lines, y, "peer"), (y + 1, x));
+    assert!(!lines[y + 1].contains('▾'));
+    assert_eq!(find(&lines, y, "second"), (y + 2, x + 2));
+    assert!(lines[y + 2].contains("fix/a") && lines[y + 2].contains('▾'));
+    assert_eq!(find(&lines, y, "third"), (y + 3, x + 4));
+    assert!(lines[y + 3].contains("fix/b"));
+    assert_eq!(find(&lines, y, "fourth"), (y + 4, x));
+    assert!(lines[y + 4].contains("title-other") && !lines[y + 4].contains('▾'));
+    assert_eq!(hit_ids(&state), ["p1", "p5", "p2", "p3", "p4"]);
     let mut input = ClientShellInput::default();
     state.record_binding(
-        crate::input::KeybindMatch::Action(crate::input::KeybindAction::FocusAgent(2)),
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::FocusAgent(3)),
         &mut input,
     );
     assert!(
@@ -1882,7 +1888,7 @@ fn root_worktree_shows_parent_hierarchy_without_changing_focus_targets() {
         modifiers: KeyModifiers::empty(),
     })]);
     state.compose(106, 30).expect("folded roots");
-    assert_eq!(hit_ids(&state), ["p4"]);
+    assert_eq!(hit_ids(&state), ["p1", "p5", "p4"]);
 }
 
 #[test]
