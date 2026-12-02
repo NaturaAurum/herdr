@@ -66,6 +66,20 @@ impl ChangedFile {
     }
 }
 
+#[cfg(test)]
+impl Review {
+    pub(crate) fn test_new(files: Vec<ChangedFile>) -> Self {
+        Self {
+            branch: "feature".into(),
+            base_label: "main".into(),
+            files,
+            root: PathBuf::new(),
+            base: String::new(),
+            committed: true,
+        }
+    }
+}
+
 #[cfg(unix)]
 fn git_path(bytes: &[u8]) -> Result<PathBuf, String> {
     use std::os::unix::ffi::OsStrExt;

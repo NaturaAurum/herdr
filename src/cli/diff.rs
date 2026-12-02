@@ -271,9 +271,10 @@ fn nearest_file(entries: &[Entry], row: usize) -> Option<usize> {
         .find(|&index| entries[index].file().is_some())
 }
 
-/// GitHub-style tree: directories before files, and a directory that holds
-/// only one subdirectory joined with it (`client/inspectors/`).
-fn tree(files: &[ChangedFile]) -> Vec<Entry> {
+/// GitHub-style tree of the files whose path contains every filter term,
+/// ignoring case. Directories come before files, and a directory that holds
+/// only one subdirectory is joined with it (`client/inspectors/`).
+fn tree(files: &[ChangedFile], filter: &str) -> Vec<Entry> {
     #[derive(Default)]
     struct Node<'a> {
         dirs: BTreeMap<&'a str, Node<'a>>,
@@ -321,9 +322,14 @@ fn tree(files: &[ChangedFile]) -> Vec<Entry> {
         }
     }
 
+    let terms: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     let labels: Vec<String> = files.iter().map(ChangedFile::display).collect();
     let mut root = Node::default();
     for (index, label) in labels.iter().enumerate() {
+        let lower = label.to_lowercase();
+        if !terms.iter().all(|term| lower.contains(term.as_str())) {
+            continue;
+        }
         // Git lists an untracked nested repository as `sub/`.
         let label = label.trim_end_matches('/');
         let (dir, name) = label.rsplit_once('/').unwrap_or(("", label));
@@ -347,6 +353,9 @@ struct State {
     base: String,
     branch: String,
     entries: Vec<Entry>,
+    filter: String,
+    /// Keys type into the filter instead of running commands.
+    editing_filter: bool,
     selected: Option<usize>,
     list_scroll: usize,
     detail_scroll: usize,
@@ -371,6 +380,8 @@ impl State {
             base: String::new(),
             branch: String::new(),
             entries: Vec::new(),
+            filter: String::new(),
+            editing_filter: false,
             selected: None,
             list_scroll: 0,
             detail_scroll: 0,
@@ -397,6 +408,58 @@ impl State {
             .and_then(Entry::file)
     }
 
+    fn selected_path(&self) -> Option<PathBuf> {
+        let file = self.review.as_ref()?.files.get(self.selected_file()?)?;
+        Some(file.path.clone())
+    }
+
+    /// The filter box exists only while files are listed.
+    fn has_files(&self) -> bool {
+        matches!(self.load, Load::Ready)
+            && self
+                .review
+                .as_ref()
+                .is_some_and(|review| !review.files.is_empty())
+    }
+
+    /// Lists the files matching the filter. Keeps `keep` selected while it is
+    /// listed, else selects the file nearest row `fallback`. Returns whether it kept it.
+    fn rebuild(&mut self, keep: Option<PathBuf>, fallback: usize) -> bool {
+        let Some(review) = self.review.clone() else {
+            return false;
+        };
+        self.entries = tree(&review.files, &self.filter);
+        let kept = keep.and_then(|path| {
+            self.entries.iter().position(|entry| {
+                entry
+                    .file()
+                    .is_some_and(|index| review.files[index].path == path)
+            })
+        });
+        self.selected = kept.or_else(|| nearest_file(&self.entries, fallback));
+        self.ensure_visible();
+        kept.is_some()
+    }
+
+    /// After a filter edit; a file that no longer matches yields to the first match.
+    fn refilter(&mut self) {
+        let before = self.selected_file();
+        if !self.rebuild(self.selected_path(), 0) {
+            self.detail_scroll = 0;
+            self.pan = 0;
+        }
+        if self.selected_file() != before {
+            self.request_detail();
+        }
+    }
+
+    fn clear_filter(&mut self) {
+        if !self.filter.is_empty() {
+            self.filter.clear();
+            self.refilter();
+        }
+    }
+
     fn list_height(&self) -> usize {
         layout(self.area, false).list.height as usize
     }
@@ -405,10 +468,13 @@ impl State {
         layout(self.area, true).detail.height.saturating_sub(1) as usize
     }
 
+    /// A resize only clamps the list: herdr can resize the pane on a click, and
+    /// recentering on the selection would undo the user's scrolling.
     fn set_area(&mut self, area: Rect) {
         if area != self.area {
             self.area = area;
-            self.ensure_visible();
+            let max = self.entries.len().saturating_sub(self.list_height());
+            self.list_scroll = self.list_scroll.min(max);
         }
     }
 
@@ -448,31 +514,15 @@ impl State {
         self.refreshing = false;
         match result {
             Ok(review) => {
-                let entries = tree(&review.files);
-                let kept = self
-                    .review
-                    .as_ref()
-                    .zip(self.selected_file())
-                    .and_then(|(old, file)| old.files.get(file))
-                    .and_then(|old| {
-                        entries.iter().position(|entry| {
-                            entry
-                                .file()
-                                .is_some_and(|index| review.files[index].path == old.path)
-                        })
-                    });
-                let next = kept.or_else(|| nearest_file(&entries, self.selected.unwrap_or(0)));
-                if kept.is_none() {
+                let keep = self.selected_path();
+                self.base = clean(&review.base_label);
+                self.branch = clean(&review.branch);
+                self.review = Some(Arc::new(review));
+                self.load = Load::Ready;
+                if !self.rebuild(keep, self.selected.unwrap_or(0)) {
                     self.detail_scroll = 0;
                     self.pan = 0;
                 }
-                self.base = clean(&review.base_label);
-                self.branch = clean(&review.branch);
-                self.entries = entries;
-                self.selected = next;
-                self.review = Some(Arc::new(review));
-                self.load = Load::Ready;
-                self.ensure_visible();
                 self.request_detail();
             }
             // The previous review stays, so a later refresh can restore the selection.
@@ -481,6 +531,7 @@ impl State {
                 self.show_detail = false;
             }
         }
+        self.editing_filter &= self.has_files();
     }
 
     fn apply_detail(&mut self, generation: u64, result: Result<Vec<Line>, String>) {
@@ -611,6 +662,10 @@ impl State {
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
+        if self.editing_filter {
+            self.edit_filter(key);
+            return;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let in_detail = self.layout().narrow && self.show_detail;
         let page = self.detail_rows().saturating_sub(1).max(1) as isize;
@@ -620,7 +675,12 @@ impl State {
             KeyCode::Char('d') if ctrl => self.scroll_detail((page / 2).max(1)),
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Esc | KeyCode::Backspace if in_detail => self.show_detail = false,
+            KeyCode::Esc if !self.filter.is_empty() => self.clear_filter(),
             KeyCode::Esc => self.quit = true,
+            KeyCode::Char('/') if self.has_files() => {
+                self.editing_filter = true;
+                self.show_detail = false;
+            }
             KeyCode::Char('r') => self.request_review(),
             KeyCode::Char('g') => self.set_mode(Mode::Git),
             KeyCode::Char('s') => self.set_mode(Mode::Sem),
@@ -649,11 +709,40 @@ impl State {
         }
     }
 
+    fn edit_filter(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let typed = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Char('c') if ctrl => self.quit = true,
+            KeyCode::Esc => {
+                self.editing_filter = false;
+                self.clear_filter();
+            }
+            KeyCode::Enter => self.editing_filter = false,
+            KeyCode::Up => self.move_selection(-1),
+            KeyCode::Down => self.move_selection(1),
+            KeyCode::Backspace => {
+                if self.filter.pop().is_some() {
+                    self.refilter();
+                }
+            }
+            KeyCode::Char(c) if typed && !c.is_control() => {
+                self.filter.push(c);
+                self.refilter();
+            }
+            _ => {}
+        }
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
         let layout = self.layout();
         let (x, y) = (mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                // Clicking the filter box starts typing; any other click stops it.
+                self.editing_filter = self.has_files() && contains(layout.filter, x, y);
                 if contains(layout.git, x, y) {
                     self.set_mode(Mode::Git);
                 } else if contains(layout.sem, x, y) {
@@ -698,6 +787,7 @@ impl State {
 struct Layout {
     git: Rect,
     sem: Rect,
+    filter: Rect,
     list: Rect,
     detail: Rect,
     narrow: bool,
@@ -718,16 +808,27 @@ fn layout(area: Rect, show_detail: bool) -> Layout {
     } else {
         (Rect::default(), Rect::default())
     };
-    let (list, detail) = if narrow {
+    // The file list column starts with a one-row filter box.
+    let split = |column: Rect| {
+        let bar = column.height.min(1);
+        (
+            Rect::new(column.x, column.y, column.width, bar),
+            Rect::new(column.x, column.y + bar, column.width, column.height - bar),
+        )
+    };
+    let (filter, list, detail) = if narrow {
         if show_detail {
-            (Rect::default(), body)
+            (Rect::default(), Rect::default(), body)
         } else {
-            (body, Rect::default())
+            let (filter, list) = split(body);
+            (filter, list, Rect::default())
         }
     } else {
         let list_width = (area.width / 3).clamp(24, 48);
+        let (filter, list) = split(Rect::new(body.x, body.y, list_width, body.height));
         (
-            Rect::new(body.x, body.y, list_width, body.height),
+            filter,
+            list,
             Rect::new(
                 body.x + list_width + 1,
                 body.y,
@@ -739,6 +840,7 @@ fn layout(area: Rect, show_detail: bool) -> Layout {
     Layout {
         git,
         sem,
+        filter,
         list,
         detail,
         narrow,
@@ -1006,12 +1108,19 @@ fn draw(s: &State, p: &Palette, buf: &mut Buffer, area: Rect) {
                 put(buf, body.x + 1, y, body.right(), "r retry · q quit", dim);
             }
         }
-        Load::Ready if s.entries.is_empty() => {
+        Load::Ready if !s.has_files() => {
             put_center(buf, body, body.height / 2, "No changes", text);
             put_center(buf, body, body.height / 2 + 1, "r refresh · q quit", dim);
         }
         Load::Ready => {
+            // The file tree sits on the panel color, apart from the file view.
+            buf.set_style(l.filter.union(l.list), Style::default().bg(p.panel_bg));
+            draw_filter(s, p, buf, l.filter);
             draw_list(s, p, buf, l.list);
+            if s.entries.is_empty() && l.list.height > 0 {
+                let (x, y) = (l.list.x + 2, l.list.y);
+                put(buf, x, y, l.list.right(), "No matching files", dim);
+            }
             if !l.narrow {
                 for y in body.y..body.bottom() {
                     let x = l.list.right();
@@ -1023,9 +1132,12 @@ fn draw(s: &State, p: &Palette, buf: &mut Buffer, area: Rect) {
     }
 
     let help = match (l.narrow, s.show_detail) {
+        _ if s.editing_filter => "type to filter · ↑/↓ file · Enter done · Esc clear",
         _ if area.width < 40 => "q quit · r refresh",
-        (false, _) => "j/k file · PgUp/PgDn scroll · ←/→ pan · g Git · s Sem · r refresh · q quit",
-        (true, false) => "j/k move · Enter open · g/s mode · r refresh · q quit",
+        (false, _) => {
+            "j/k file · / filter · PgUp/PgDn scroll · ←/→ pan · g Git · s Sem · r refresh · q quit"
+        }
+        (true, false) => "j/k move · / filter · Enter open · g/s mode · q quit",
         (true, true) => "↑/↓ scroll · ←/→ pan · Esc back · g/s mode · q quit",
     };
     let help_right = if s.refreshing {
@@ -1053,6 +1165,52 @@ fn draw(s: &State, p: &Palette, buf: &mut Buffer, area: Rect) {
     }
 }
 
+/// A filter box at the head of the file list, like GitHub's file tree.
+fn draw_filter(s: &State, p: &Palette, buf: &mut Buffer, rect: Rect) {
+    if rect.width < 8 || rect.height == 0 {
+        return;
+    }
+    let bg = if s.editing_filter {
+        p.surface1
+    } else {
+        p.surface0
+    };
+    let style = Style::default().fg(p.text).bg(bg);
+    buf.set_style(rect, style);
+    let (y, right) = (rect.y, rect.right());
+    let icon = if s.editing_filter {
+        p.accent
+    } else {
+        p.overlay0
+    };
+    let x = put(buf, rect.x + 1, y, right, "/ ", style.fg(icon));
+    if s.filter.is_empty() && !s.editing_filter {
+        put(buf, x, y, right, "Filter files", style.fg(p.overlay0));
+        return;
+    }
+    let mut limit = right.saturating_sub(1);
+    if !s.filter.is_empty() {
+        let total = s.review.as_ref().map_or(0, |review| review.files.len());
+        let shown = s
+            .entries
+            .iter()
+            .filter(|entry| entry.file().is_some())
+            .count();
+        let count = format!("{shown}/{total}");
+        let count_x = right.saturating_sub(count.len() as u16 + 1);
+        let tone = if shown == 0 { p.red } else { p.overlay0 };
+        put(buf, count_x, y, right, &count, style.fg(tone));
+        limit = count_x.saturating_sub(1);
+    }
+    // A long query keeps its end visible, next to the cursor.
+    let cursor = u16::from(s.editing_filter);
+    let room = limit.saturating_sub(x + cursor) as usize;
+    let end = put(buf, x, y, limit, &clip_start(&s.filter, room), style);
+    if s.editing_filter {
+        put(buf, end, y, limit, "▏", style.fg(p.accent));
+    }
+}
+
 fn draw_list(s: &State, p: &Palette, buf: &mut Buffer, rect: Rect) {
     if rect.width < 8 {
         return;
@@ -1066,9 +1224,9 @@ fn draw_list(s: &State, p: &Palette, buf: &mut Buffer, rect: Rect) {
     for (offset, (index, entry)) in visible.enumerate() {
         let y = rect.y + offset as u16;
         let selected = s.selected == Some(index);
-        let mut base = Style::default().fg(p.text);
+        let mut base = Style::default().fg(p.text).bg(p.panel_bg);
         if selected {
-            base = base.bg(p.active_row_bg);
+            base = base.bg(p.surface1);
         }
         buf.set_style(Rect::new(rect.x, y, rect.width, 1), base);
         if selected {
@@ -1205,13 +1363,16 @@ mod tests {
             old_path: None,
         };
         let mut state = state(100, 20);
-        state.entries = tree(&[
-            file("README.md", 'M'),
-            file("src/cli/diff.rs", 'A'),
-            file("src/client/inspectors/diff.rs", 'M'),
-            file("src/main.rs", 'D'),
-            file("vendor/sub/", '?'),
-        ]);
+        state.entries = tree(
+            &[
+                file("README.md", 'M'),
+                file("src/cli/diff.rs", 'A'),
+                file("src/client/inspectors/diff.rs", 'M'),
+                file("src/main.rs", 'D'),
+                file("vendor/sub/", '?'),
+            ],
+            "",
+        );
         let shape: Vec<String> = state
             .entries
             .iter()
@@ -1271,6 +1432,27 @@ mod tests {
     }
 
     #[test]
+    fn resize_keeps_the_scrolled_list_position() {
+        let mut state = state(100, 20);
+        let files = (0..40)
+            .map(|i| ChangedFile {
+                path: PathBuf::from(format!("src/f{i:02}.py")),
+                status: 'M',
+                old_path: None,
+            })
+            .collect();
+        let generation = state.review_generation;
+        state.apply_review(generation, Ok(Review::test_new(files)));
+        state.scroll_list(9);
+        state.set_area(Rect::new(0, 0, 101, 20));
+        assert_eq!(state.list_scroll, 9);
+        state.set_area(Rect::new(0, 0, 101, 60));
+        assert_eq!(
+            state.list_scroll, 0,
+            "a taller list clamps to its new maximum"
+        );
+    }
+    #[test]
     fn mouse_motion_does_not_repaint() {
         let mut state = state(100, 20);
         let motion = MouseEvent {
@@ -1314,11 +1496,58 @@ mod tests {
     #[test]
     fn keys_switch_mode_and_quit_without_a_review() {
         let mut state = state(100, 20);
+        // No filter box is drawn before a review arrives, so `/` stays a key.
+        state.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        assert!(!state.editing_filter);
         state.handle_key(KeyEvent::from(KeyCode::Char('s')));
         assert!(state.mode == Mode::Sem);
         state.handle_key(KeyEvent::from(KeyCode::Tab));
         assert!(state.mode == Mode::Git);
         state.handle_key(KeyEvent::from(KeyCode::Char('q')));
+        assert!(state.quit);
+    }
+
+    #[test]
+    fn filter_lists_matching_paths_and_captures_typed_commands() {
+        let file = |path: &str| ChangedFile {
+            path: PathBuf::from(path),
+            status: 'M',
+            old_path: None,
+        };
+        let mut state = state(100, 20);
+        let generation = state.review_generation;
+        let files = [
+            "README.md",
+            "src/cli/diff.rs",
+            "src/client/inspectors/diff.rs",
+        ];
+        let review = Review::test_new(files.into_iter().map(file).collect());
+        state.apply_review(generation, Ok(review));
+        state.move_selection(isize::MAX);
+        assert_eq!(state.selected_file(), Some(0));
+        let shown = |state: &State| -> Vec<usize> {
+            state.entries.iter().filter_map(Entry::file).collect()
+        };
+
+        state.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        for c in "Diff sq".chars() {
+            state.handle_key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        assert!(shown(&state).is_empty() && state.selected.is_none());
+        assert!(state.mode == Mode::Git && !state.quit);
+        state.handle_key(KeyEvent::from(KeyCode::Backspace));
+        assert_eq!(shown(&state), [1, 2]);
+        assert_eq!(state.selected_file(), Some(1));
+
+        // Enter keeps the filter; then Esc clears it before it can quit.
+        state.handle_key(KeyEvent::from(KeyCode::Enter));
+        state.handle_key(KeyEvent::from(KeyCode::Char('j')));
+        assert_eq!(state.selected_file(), Some(2));
+        state.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(shown(&state), [1, 2, 0]);
+        assert_eq!(state.selected_file(), Some(2));
+        assert!(!state.quit);
+        state.handle_key(KeyEvent::from(KeyCode::Esc));
         assert!(state.quit);
     }
 }
