@@ -63,6 +63,7 @@ pub(crate) fn command() -> Command {
                     .required(true),
             )
         })
+        .subcommand(super::parent::command())
 }
 
 pub(crate) fn request(args: &[String]) -> Result<Request, ParseError> {
@@ -132,7 +133,12 @@ mod tests {
                 expected
             );
         }
-        for leaf in command().get_subcommands() {
+        // `parent` runs locally and has no JSON request form.
+        let group = command();
+        for leaf in group
+            .get_subcommands()
+            .filter(|leaf| leaf.get_name() != "parent")
+        {
             assert!(leaf
                 .get_arguments()
                 .any(|arg| arg.get_long() == Some("json") && arg.is_hide_set()));

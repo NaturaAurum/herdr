@@ -1,9 +1,15 @@
 #[path = "worktree_bindings.rs"]
 pub(crate) mod bindings;
+#[path = "worktree_parent.rs"]
+mod parent;
 
 pub(crate) use bindings::command;
 
 pub(super) fn run_worktree_command(args: &[String]) -> std::io::Result<i32> {
+    // `parent` edits local Git config; every other command is a server request.
+    if args.first().is_some_and(|arg| arg == "parent") {
+        return parent::run(&args[1..]);
+    }
     super::run_json_request(bindings::request(args))
 }
 

@@ -179,6 +179,10 @@ herdr worktree list [--workspace ID | --cwd PATH] [--trust-repository]
 herdr worktree create [--workspace ID | --cwd PATH] [--branch NAME] [--base REF] [--path PATH] [--label TEXT] [--focus] [--no-focus] [--trust-repository]
 herdr worktree open [--workspace ID | --cwd PATH] (--path PATH | --branch NAME) [--label TEXT] [--focus] [--no-focus] [--trust-repository]
 herdr worktree remove --workspace ID [--force] [--trust-repository]
+herdr worktree parent set PARENT [--branch CHILD] [--cwd PATH]
+herdr worktree parent show [--branch CHILD] [--cwd PATH]
+herdr worktree parent clear [--branch CHILD] [--cwd PATH]
+herdr worktree parent list [--cwd PATH]
 ```
 
 Worktrees are normal Herdr workspaces with Git checkout provenance. `worktree create` creates a Git worktree checkout, opens it as a workspace, and groups it with the parent repo workspace. If `--branch` names an existing local branch, Herdr checks it out; otherwise it creates the branch from `--base` or `HEAD`. Without `--path`, Herdr creates the checkout under `<worktrees.directory>/<repo>/<branch-slug>`.
@@ -186,6 +190,8 @@ Worktrees are normal Herdr workspaces with Git checkout provenance. `worktree cr
 `workspace close` closes only Herdr state. Closing a primary workspace while linked-worktree workspaces are open requires `--group`; without it, the command leaves the group open and returns `workspace_group_close_required`. To delete the checkout, run `worktree remove`. It runs `git worktree remove`, never deletes the branch, and requires `--force` when Git refuses a dirty checkout.
 
 Git rejects repositories owned by another user by default. If you have independently verified the repository, pass `--trust-repository` to trust its resolved path for that command only. Herdr does not change your Git configuration.
+
+`worktree parent` sets the branch that a linked worktree is grouped under in the Spaces sidebar and the Spaces-ordered Agents view. It changes only the display, not the Git merge base. Without `--branch`, the child is the branch checked out at `--cwd` or the current directory. `set` requires both branches to exist locally and stores the parent as `branch.<child>.herdr-parent` in the repository's local Git config. A child is grouped only while its parent branch is open as a linked worktree workspace of the same repository. `show` exits with status 1 when the branch has no parent, and `list` prints one `CHILD<TAB>PARENT` line per branch. These commands edit the local checkout, so they do not accept `--machine`.
 
 ## Tabs
 

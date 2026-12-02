@@ -37,7 +37,7 @@ Select a file, then choose **Git** (`g`) for the patch or **Sem** (`s`) for chan
 
 Open the inspector from the keyboard with the configured prefix followed by `i`. Use `Tab` to cycle between GH and Usage, `d` to open a Diff tab, `r` to refresh the panel and `x` to close it. If Diff is the only configured footer item, prefix then `i` opens the Diff tab directly. Opening or closing the inspector changes the space available to the terminal. The client keeps the previous pane text visible until it receives the resized frame.
 
-Spaces and the default Spaces-ordered Agents view group linked worktrees using `git config branch.<child>.herdr-parent <parent>`. This sets display ancestry, not the Git merge base. Set two children's parent to the same branch to show them as siblings even if their PRs are stacked. Click a disclosure to fold that group in one panel without folding it in the other. A parent with no agent is a heading, not a selectable agent. Existing sidebar tokens, styles and custom agent views remain available.
+Spaces and the default Spaces-ordered Agents view group linked worktrees under a parent branch. Run `herdr worktree parent set <parent>` in the child checkout, or see `herdr worktree parent --help`. This sets display ancestry, not the Git merge base. Set two children's parent to the same branch to show them as siblings even if their PRs are stacked. Click a disclosure to fold that group in one panel without folding it in the other. A parent with no agent is a heading, not a selectable agent. Existing sidebar tokens, styles and custom agent views remain available.
 
 ## Config file
 
@@ -418,7 +418,7 @@ rows = [
 ]
 ```
 
-In this fork, the Agents panel can group stacked worktrees when sorted by spaces. Set the parent in the repository, for example `git config --local branch.stack-2.herdr-parent orchestrator`. The parent must be an open linked worktree in the same repository. Its agent rows appear above the indented child rows; if it has no agent, only its workspace title appears. Set the same parent on each sibling branch, regardless of the branch it was created from. Priority sorting and custom agent views keep their own order.
+In this fork, the Agents panel can group stacked worktrees when sorted by spaces. Set the parent with `herdrd worktree parent set orchestrator --branch stack-2`. The parent must be an open linked worktree in the same repository. Its agent rows appear above the indented child rows; if it has no agent, only its workspace title appears. Set the same parent on each sibling branch, regardless of the branch it was created from. Priority sorting and custom agent views keep their own order.
 
 Agent rows accept these built-in tokens:
 
