@@ -261,7 +261,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Right-side panel width in columns. A width set by dragging the panel divider takes priority.
 # inspector_width = 60
 
-# Panel sections in footer, tab and keyboard order. Remove a name to hide that section.
+# Footer entries, in display order. GH and Usage open the panel; Diff opens a new tab.
 # inspector_sections = ["gh", "diff", "usage"]
 
 # Capture mouse input for Herdr's mouse UI.
@@ -641,6 +641,7 @@ fn main() -> io::Result<()> {
         println!("       herdrd completion <shell>");
         println!("       herdrd config <subcommand> ...");
         println!("       herdrd usage <list|link|refresh|report|remove> ...");
+        println!("       herdrd diff");
         println!("       herdrd channel <subcommand> ...");
         println!("       herdrd workspace <subcommand> ...");
         println!("       herdrd worktree <subcommand> ...");

@@ -1,8 +1,7 @@
-mod diff;
+pub(crate) mod diff;
 mod github;
 pub(crate) mod usage;
 
-pub(crate) use diff::load as diff;
 pub(crate) use github::load as github;
 
 use std::process::{Command, Stdio};

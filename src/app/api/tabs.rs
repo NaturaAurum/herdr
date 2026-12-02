@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
 use crate::api::schema::{
-    EventData, EventEnvelope, EventKind, ResponseResult, TabCreateParams, TabListParams,
-    TabMoveParams, TabRenameParams, TabTarget,
+    EventData, EventEnvelope, EventKind, PaneTarget, ResponseResult, TabCreateParams,
+    TabListParams, TabMoveParams, TabRenameParams, TabTarget,
 };
 use crate::app::{App, Mode};
+use crate::terminal::{TerminalRuntime, TerminalState};
 
 use super::responses::{encode_error, encode_success};
 
@@ -91,6 +92,63 @@ impl App {
                     extra_env,
                 )
             });
+        self.finish_tab_create(id, ws_idx, result, label, focus)
+    }
+
+    pub(super) fn handle_tab_open_diff(&mut self, id: String, target: PaneTarget) -> String {
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&target.pane_id) else {
+            return encode_error(
+                id,
+                "pane_not_found",
+                format!("pane {} not found", target.pane_id),
+            );
+        };
+        let Some(cwd) = self
+            .launch_cwd_for_pane_in_workspace(ws_idx, pane_id)
+            .filter(|path| path.is_absolute())
+        else {
+            return encode_error(id, "cwd_unavailable", "The pane has no working directory");
+        };
+        let argv = match crate::cli::native_diff_argv() {
+            Ok(argv) => argv,
+            Err(err) => return encode_error(id, "tab_create_failed", err.to_string()),
+        };
+        let (rows, cols) = self.state.new_pane_size(crate::ui::NewPanePlacement::Alone);
+        let appearance = self.pane_host_terminal_appearance();
+        let workspace = &mut self.state.workspaces[ws_idx];
+        let Some(source_tab) = workspace.find_tab_index_for_pane(pane_id) else {
+            return encode_error(id, "pane_not_found", "The source tab is no longer open");
+        };
+        let result = workspace.create_tab_argv_command(
+            rows,
+            cols,
+            cwd,
+            &argv,
+            Vec::new(),
+            self.state.pane_scrollback_limit_bytes,
+            self.state.host_terminal_theme,
+            appearance,
+        );
+        let result = result.map(|(index, mut terminal, runtime)| {
+            // Store a portable identity, not the binary's current installation path.
+            if let Some(exe) = terminal.launch_argv.as_mut().and_then(|a| a.first_mut()) {
+                exe.replace_range(.., crate::cli::DIFF_COMMAND[0]);
+            }
+            let after_source = source_tab + 1;
+            workspace.move_tab(index, after_source);
+            (after_source, terminal, runtime)
+        });
+        self.finish_tab_create(id, ws_idx, result, Some("Diff".into()), true)
+    }
+
+    fn finish_tab_create(
+        &mut self,
+        id: String,
+        ws_idx: usize,
+        result: std::io::Result<(usize, TerminalState, TerminalRuntime)>,
+        label: Option<String>,
+        focus: bool,
+    ) -> String {
         match result {
             Ok((tab_idx, terminal, runtime)) => {
                 self.terminal_runtimes.insert(terminal.id.clone(), runtime);

@@ -965,7 +965,7 @@ pub struct UiConfig {
     pub inspector_footer: bool,
     /// Preferred inspector width in columns before a dragged width is remembered. Default: 60.
     pub inspector_width: u16,
-    /// Inspector sections, in footer, tab and keyboard-cycle order. Omit a section to hide it.
+    /// Footer entries, in display order. GH and Usage also appear in the right panel.
     /// Default: ["gh", "diff", "usage"].
     pub inspector_sections: Vec<InspectorSectionConfig>,
     /// Capture mouse input for Herdr's mouse UI. Default: true.

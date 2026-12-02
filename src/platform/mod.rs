@@ -6,8 +6,16 @@
 #[cfg(unix)]
 pub(crate) mod ssh_agent;
 
+mod diff_file;
+pub(crate) use diff_file::{read_untracked, Untracked};
+
 #[cfg(target_os = "macos")]
-pub(crate) use macos::offline_sem_command;
+pub(crate) use macos::{offline_sem_command, review_git_command};
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn review_git_command() -> Result<std::process::Command, &'static str> {
+    Ok(std::process::Command::new("git"))
+}
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn offline_sem_command() -> Result<std::process::Command, &'static str> {

@@ -23,7 +23,6 @@ mod github;
 mod usage;
 
 const PR_TTL: Duration = Duration::from_secs(60);
-const DIFF_TTL: Duration = Duration::from_secs(15);
 const USAGE_TTL: Duration = Duration::from_secs(60);
 /// The provider enforces its own deadline; this one only stops a lost task from pinning a
 /// feed in "loading".
@@ -36,7 +35,9 @@ const MAX_CHIP: u16 = 28;
 #[derive(Clone, Debug)]
 pub(super) struct InspectorLayoutConfig {
     pub(super) footer: bool,
-    /// Visible sections in footer, tab and keyboard order.
+    /// Footer buttons in configured order.
+    pub(super) items: Vec<FooterItem>,
+    /// Right-panel sections among `items`, in tab and keyboard order.
     pub(super) sections: Vec<InspectorSection>,
     pub(super) footer_min_rows: u16,
     pub(super) default_width: u16,
@@ -48,9 +49,23 @@ pub(super) struct InspectorLayoutConfig {
 
 impl Default for InspectorLayoutConfig {
     fn default() -> Self {
+        Self::with_items(FooterItem::ALL.to_vec())
+    }
+}
+
+impl InspectorLayoutConfig {
+    fn with_items(items: Vec<FooterItem>) -> Self {
+        let sections = items
+            .iter()
+            .filter_map(|item| match item {
+                FooterItem::Section(section) => Some(*section),
+                FooterItem::Diff => None,
+            })
+            .collect();
         Self {
             footer: false,
-            sections: InspectorSection::ALL.to_vec(),
+            items,
+            sections,
             footer_min_rows: 8,
             default_width: 60,
             min_width: 30,
@@ -58,28 +73,29 @@ impl Default for InspectorLayoutConfig {
             min_pane_cols: 40,
         }
     }
-}
 
-impl InspectorLayoutConfig {
     pub(super) fn from_config(config: &crate::config::Config) -> Self {
         let ui = &config.ui;
-        let mut sections = Vec::with_capacity(InspectorSection::ALL.len());
+        let mut items = Vec::with_capacity(FooterItem::ALL.len());
         for configured in &ui.inspector_sections {
-            let section = InspectorSection::from(*configured);
-            if !sections.contains(&section) {
-                sections.push(section);
+            let item = FooterItem::from(*configured);
+            if !items.contains(&item) {
+                items.push(item);
             }
         }
         Self {
-            footer: ui.inspector_footer && !sections.is_empty(),
-            sections,
+            footer: ui.inspector_footer && !items.is_empty(),
             default_width: ui.inspector_width,
-            ..Self::default()
+            ..Self::with_items(items)
         }
     }
 
     pub(super) fn shows(&self, section: InspectorSection) -> bool {
         self.sections.contains(&section)
+    }
+
+    fn shows_diff(&self) -> bool {
+        self.items.contains(&FooterItem::Diff)
     }
 
     fn first_section(&self) -> InspectorSection {
@@ -118,21 +134,18 @@ impl InspectorLayoutConfig {
     }
 }
 
+/// A section of the right panel. Diff is not one: it opens a tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum InspectorSection {
     Pr,
-    Diff,
     Usage,
 }
 
 impl InspectorSection {
-    const ALL: [Self; 3] = [Self::Pr, Self::Diff, Self::Usage];
-
     /// Tab text, padded so a tab draws without building a string per frame.
     fn tab(self) -> &'static str {
         match self {
             Self::Pr => " GH ",
-            Self::Diff => " Diff ",
             Self::Usage => " Usage ",
         }
     }
@@ -140,19 +153,46 @@ impl InspectorSection {
     fn index(self) -> usize {
         match self {
             Self::Pr => 0,
-            Self::Diff => 1,
-            Self::Usage => 2,
+            Self::Usage => 1,
         }
     }
 }
 
-impl From<crate::config::InspectorSectionConfig> for InspectorSection {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FooterItem {
+    Section(InspectorSection),
+    Diff,
+}
+
+impl FooterItem {
+    const ALL: [Self; 3] = [
+        Self::Section(InspectorSection::Pr),
+        Self::Diff,
+        Self::Section(InspectorSection::Usage),
+    ];
+
+    fn tab(self) -> &'static str {
+        match self {
+            Self::Section(section) => section.tab(),
+            Self::Diff => " Diff ",
+        }
+    }
+
+    fn action(self) -> InspectorAction {
+        match self {
+            Self::Section(section) => InspectorAction::Section(section),
+            Self::Diff => InspectorAction::OpenDiff,
+        }
+    }
+}
+
+impl From<crate::config::InspectorSectionConfig> for FooterItem {
     fn from(configured: crate::config::InspectorSectionConfig) -> Self {
         use crate::config::InspectorSectionConfig as Configured;
         match configured {
-            Configured::Gh => Self::Pr,
+            Configured::Gh => Self::Section(InspectorSection::Pr),
             Configured::Diff => Self::Diff,
-            Configured::Usage => Self::Usage,
+            Configured::Usage => Self::Section(InspectorSection::Usage),
         }
     }
 }
@@ -160,6 +200,8 @@ impl From<crate::config::InspectorSectionConfig> for InspectorSection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum InspectorAction {
     Section(InspectorSection),
+    /// Footer Diff button: open the standalone diff viewer in a new tab.
+    OpenDiff,
     /// A footer chip: open Usage showing exactly this account.
     FocusAccount(String),
     ToggleAccount(String),
@@ -331,13 +373,12 @@ pub(super) struct InspectorState {
     pub(super) dragging: Option<u16>,
     section: InspectorSection,
     pr: Feed<Vec<Line>>,
-    diff: Feed<Vec<Line>>,
     usage: Feed<Vec<Account>>,
     selected_account: Option<String>,
     collapsed: HashSet<String>,
     reveal_account: bool,
-    scroll: [usize; 3],
-    cursor: [usize; 3],
+    scroll: [usize; 2],
+    cursor: [usize; 2],
     max_scroll: usize,
     body_height: u16,
     next_seq: u64,
@@ -364,13 +405,12 @@ impl InspectorState {
             dragging: None,
             section,
             pr: Feed::default(),
-            diff: Feed::default(),
             usage: Feed::default(),
             selected_account: None,
             collapsed: HashSet::new(),
             reveal_account: false,
-            scroll: [0; 3],
-            cursor: [0; 3],
+            scroll: [0; 2],
+            cursor: [0; 2],
             max_scroll: 0,
             body_height: 0,
             next_seq: 0,
@@ -392,23 +432,18 @@ impl InspectorState {
         }
     }
 
-    /// Width requested from layout; 0 while closed.
+    /// Width requested from layout; 0 while closed or when no section lives in the panel.
     pub(super) fn requested_width(&self) -> u16 {
-        if self.layout.footer && self.open {
+        if self.layout.footer && self.open && !self.layout.sections.is_empty() {
             self.width
         } else {
             0
         }
     }
 
-    fn section_disabled(&self, section: InspectorSection) -> bool {
-        section == InspectorSection::Diff && self.diff.value.is_none() && self.diff.error.is_some()
-    }
-
     fn force_refresh(&mut self) {
         match self.section {
             InspectorSection::Pr => self.pr.loaded_at = None,
-            InspectorSection::Diff => self.diff.loaded_at = None,
             InspectorSection::Usage => self.usage.loaded_at = None,
         }
     }
@@ -420,7 +455,6 @@ impl InspectorState {
         }
         let mut changed = self.usage.expire(now);
         changed |= self.pr.expire(now);
-        changed |= self.diff.expire(now);
         let Some(events) = self.events.clone() else {
             return changed;
         };
@@ -433,26 +467,14 @@ impl InspectorState {
             runtime.spawn(load(InspectorSection::Usage, seq, None, events.clone()));
             changed = true;
         }
-        if !self.open {
+        if !self.open || self.section != InspectorSection::Pr || !self.layout.shows(self.section) {
             return changed;
         }
         if let Some(Ok(path)) = context {
-            let (section, ttl) = match self.section {
-                InspectorSection::Pr => (InspectorSection::Pr, PR_TTL),
-                InspectorSection::Diff => (InspectorSection::Diff, DIFF_TTL),
-                InspectorSection::Usage => return changed,
-            };
-            let due = match section {
-                InspectorSection::Pr => self.pr.due(now, Some(path), ttl),
-                _ => self.diff.due(now, Some(path), ttl),
-            };
-            if due {
+            if self.pr.due(now, Some(path), PR_TTL) {
                 let seq = self.take_seq();
-                match section {
-                    InspectorSection::Pr => self.pr.begin(seq, now, Some(path.clone())),
-                    _ => self.diff.begin(seq, now, Some(path.clone())),
-                }
-                runtime.spawn(load(section, seq, Some(path.clone()), events));
+                self.pr.begin(seq, now, Some(path.clone()));
+                runtime.spawn(load(InspectorSection::Pr, seq, Some(path.clone()), events));
                 changed = true;
             }
         }
@@ -475,10 +497,6 @@ impl InspectorState {
                 self.pr.finish(seq, now, Ok(lines))
             }
             (InspectorSection::Pr, Err(error)) => self.pr.finish(seq, now, Err(error)),
-            (InspectorSection::Diff, Ok(Payload::Lines(lines))) => {
-                self.diff.finish(seq, now, Ok(lines))
-            }
-            (InspectorSection::Diff, Err(error)) => self.diff.finish(seq, now, Err(error)),
             (InspectorSection::Usage, Ok(Payload::Accounts(accounts))) => {
                 self.usage.finish(seq, now, Ok(accounts))
             }
@@ -495,7 +513,6 @@ impl InspectorState {
                 "GitHub",
                 "No pull request for this branch",
             ),
-            InspectorSection::Diff => line_rows(&self.diff, context, "Diff", "No changes"),
             InspectorSection::Usage => self.usage_rows(),
         }
     }
@@ -507,7 +524,6 @@ impl InspectorState {
                 (String::new(), self.pr.inflight.is_some())
             }
             InspectorSection::Pr => (context_name(context), self.pr.inflight.is_some()),
-            InspectorSection::Diff => (context_name(context), self.diff.inflight.is_some()),
             InspectorSection::Usage => (
                 self.usage
                     .value
@@ -613,23 +629,22 @@ impl InspectorState {
         buffer.set_style(area, base);
         let y = area.y;
         let mut x = area.x.saturating_add(1);
-        for index in 0..self.layout.sections.len() {
-            let section = self.layout.sections[index];
-            let label = section.tab();
+        for index in 0..self.layout.items.len() {
+            let item = self.layout.items[index];
+            let label = item.tab();
             let width = display_width(label);
             if x.saturating_add(width) > area.right() {
                 break;
             }
-            let style = if self.open && self.section == section {
+            let style = if matches!(item, FooterItem::Section(section) if self.open && self.section == section)
+            {
                 active_style(palette)
-            } else if self.section_disabled(section) {
-                base
             } else {
                 base.fg(palette.subtext0)
             };
             put_text(buffer, x, y, width, label, style);
             hits.footer_actions
-                .push((Rect::new(x, y, width, 1), InspectorAction::Section(section)));
+                .push((Rect::new(x, y, width, 1), item.action()));
             x = x.saturating_add(width).saturating_add(1);
         }
 
@@ -738,8 +753,6 @@ impl InspectorState {
             }
             let style = if self.section == section {
                 active_style(palette)
-            } else if self.section_disabled(section) {
-                muted
             } else {
                 base.fg(palette.subtext0)
             };
@@ -785,7 +798,6 @@ impl InspectorState {
             InspectorSection::Usage if self.usage.inflight.is_some() => Some("Refreshing…"),
             InspectorSection::Usage => Some(usage::USAGE_HELP),
             InspectorSection::Pr => Some(github::GH_HELP),
-            InspectorSection::Diff => Some("j/k move · r refresh · x close"),
         }
         .filter(|_| area.height >= 6);
         let help_height = u16::from(help.is_some());
@@ -1058,7 +1070,6 @@ async fn load(
                 }
             }
             (InspectorSection::Pr, Some(cwd)) => inspectors::github(&cwd).await.map(Payload::Lines),
-            (InspectorSection::Diff, Some(cwd)) => inspectors::diff(&cwd).await.map(Payload::Lines),
             _ => Err("no local checkout".to_owned()),
         }
     };
@@ -1107,12 +1118,8 @@ impl ClientShellState {
     }
 
     fn drive_inspector(&mut self, now: Instant) -> bool {
-        let context = (self.inspector.open
-            && matches!(
-                self.inspector.section,
-                InspectorSection::Pr | InspectorSection::Diff
-            ))
-        .then(|| self.inspector_context());
+        let context = (self.inspector.open && self.inspector.section == InspectorSection::Pr)
+            .then(|| self.inspector_context());
         self.inspector.drive(now, context.as_ref())
     }
 
@@ -1162,12 +1169,15 @@ impl ClientShellState {
         }
     }
 
-    /// Prefix + `i`: open the panel with keyboard focus, or focus it when already open.
+    /// Prefix + `i`: open the panel with keyboard focus, or focus it when already open. A
+    /// footer with only Diff has no panel, so the key requests the diff tab directly.
     pub(super) fn focus_inspector_from_keyboard(&mut self, outcome: &mut ClientShellInput) {
         if !self.inspector.layout.footer {
             return;
         }
-        if self.inspector.open && self.inspector.focused {
+        if self.inspector.layout.sections.is_empty() {
+            self.open_diff(outcome);
+        } else if self.inspector.open && self.inspector.focused {
             self.set_inspector_open(false, outcome);
         } else {
             self.set_inspector_open(true, outcome);
@@ -1177,9 +1187,37 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
+    /// Opens the diff viewer tab for the focused local pane. Remote machines and an
+    /// unfocused workspace get a client-local notice instead of a request.
+    fn open_diff(&mut self, outcome: &mut ClientShellInput) {
+        let pane_id = if self.active_endpoint_id.is_local() {
+            self.snapshot
+                .as_deref()
+                .and_then(|snapshot| snapshot.focused_pane_id.clone())
+                .ok_or("No focused pane to diff")
+        } else {
+            Err("Diff is not available on remote machines")
+        };
+        match pane_id {
+            Ok(pane_id) => self.push_endpoint_method(
+                crate::api::schema::Method::TabOpenDiff(crate::api::schema::PaneTarget { pane_id }),
+                outcome,
+            ),
+            Err(message) => {
+                outcome.repaint |= self.push_endpoint_notice(
+                    ClientEndpointNoticeKind::Rejected,
+                    "diff_open_rejected",
+                    "Cannot open Diff",
+                    message,
+                );
+            }
+        }
+    }
+
     fn apply_inspector_action(&mut self, action: InspectorAction, outcome: &mut ClientShellInput) {
         match action {
             InspectorAction::Section(section) => self.toggle_inspector_section(section, outcome),
+            InspectorAction::OpenDiff => self.open_diff(outcome),
             InspectorAction::FocusAccount(id) => {
                 self.inspector.open_account(id);
                 self.set_inspector_open(true, outcome);
@@ -1259,8 +1297,9 @@ impl ClientShellState {
                     self.inspector.focused = on_panel && self.inspector.visible;
                     outcome.repaint = true;
                     if let Some(action) = action {
+                        let opens_diff = action == InspectorAction::OpenDiff;
                         self.apply_inspector_action(action, outcome);
-                        self.inspector.focused = self.inspector.open;
+                        self.inspector.focused = self.inspector.open && !opens_diff;
                     }
                     return true;
                 }
@@ -1317,6 +1356,11 @@ impl ClientShellState {
         {
             return;
         }
+        if key.code == KeyCode::Char('d') && self.inspector.layout.shows_diff() {
+            self.open_diff(outcome);
+            self.inspector.focused = false;
+            return;
+        }
         let context = self.inspector_context();
         let rows = self.inspector.rows(&context).len();
         let page = self.inspector.body_height.max(1) as isize;
@@ -1333,10 +1377,9 @@ impl ClientShellState {
             KeyCode::BackTab | KeyCode::Tab | KeyCode::Left | KeyCode::Char('h') => {
                 self.inspector.section = self.inspector.layout.step(section, false);
             }
-            KeyCode::Char(shortcut @ ('g' | 'd' | 'u')) => {
+            KeyCode::Char(shortcut @ ('g' | 'u')) => {
                 let target = match shortcut {
                     'g' => InspectorSection::Pr,
-                    'd' => InspectorSection::Diff,
                     _ => InspectorSection::Usage,
                 };
                 if self.inspector.layout.shows(target) {
@@ -1706,12 +1749,161 @@ mod tests {
         ClientShellState::new(ClientShellConfig::from_config(&config))
     }
 
+    fn key(ch: char) -> crate::input::TerminalKey {
+        crate::input::TerminalKey::new(KeyCode::Char(ch), crossterm::event::KeyModifiers::empty())
+    }
+
+    fn diff_state(sections: &[crate::config::InspectorSectionConfig]) -> ClientShellState {
+        let mut state = configured(sections);
+        state.set_snapshot(Box::new(super::super::tests::snapshot()));
+        state.set_endpoint_methods(Some(vec!["tab.open_diff".into()]));
+        state
+    }
+
+    fn diff_requests(outcome: &ClientShellInput) -> Vec<&crate::api::schema::Method> {
+        outcome
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                ClientShellAction::Endpoint { request, .. } => Some(&request.method),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn footer_diff_click_requests_one_tab_without_touching_the_panel() {
+        use crate::config::InspectorSectionConfig::{Diff, Gh, Usage};
+        let mut state = diff_state(&[Gh, Diff, Usage]);
+        paint(&mut state, 140, 30);
+        let (rect, _) = state
+            .hits
+            .inspector
+            .footer_actions
+            .iter()
+            .find(|(_, action)| *action == InspectorAction::OpenDiff)
+            .cloned()
+            .expect("footer Diff button");
+        let outcome = click(&mut state, rect);
+        assert!(matches!(
+            diff_requests(&outcome)[..],
+            [crate::api::schema::Method::TabOpenDiff(target)] if target.pane_id == "pane_1"
+        ));
+        assert!(!state.inspector.open && !outcome.resize);
+
+        state.inspector.open = true;
+        paint(&mut state, 140, 30);
+        assert!(state
+            .hits
+            .inspector
+            .panel_actions
+            .iter()
+            .all(|(_, action)| *action != InspectorAction::OpenDiff));
+    }
+
+    #[test]
+    fn diff_launch_keeps_an_open_panel_but_hands_keyboard_focus_to_the_viewer() {
+        use crate::config::InspectorSectionConfig::{Diff, Gh, Usage};
+        let mut state = diff_state(&[Gh, Diff, Usage]);
+        state.inspector.open = true;
+        paint(&mut state, 140, 30);
+        let diff_rect = state
+            .hits
+            .inspector
+            .footer_actions
+            .iter()
+            .find(|(_, action)| *action == InspectorAction::OpenDiff)
+            .map(|(rect, _)| *rect)
+            .expect("footer Diff button");
+        state.inspector.focused = true;
+        let outcome = click(&mut state, diff_rect);
+        assert_eq!(diff_requests(&outcome).len(), 1);
+        assert!(state.inspector.open && !state.inspector.focused && !outcome.resize);
+
+        state.inspector.focused = true;
+        let mut outcome = ClientShellInput::default();
+        state.handle_inspector_key(&key('d'), &mut outcome);
+        assert_eq!(diff_requests(&outcome).len(), 1);
+        assert!(state.inspector.open && !state.inspector.focused);
+    }
+
+    #[test]
+    fn diff_requires_the_server_to_advertise_the_method() {
+        let mut state = diff_state(&[crate::config::InspectorSectionConfig::Diff]);
+        for methods in [None, Some(Vec::new())] {
+            state.set_endpoint_methods(methods);
+            let mut outcome = ClientShellInput::default();
+            state.apply_inspector_action(InspectorAction::OpenDiff, &mut outcome);
+            assert!(outcome.actions.is_empty());
+            assert!(state.visible_endpoint_notice.is_some());
+        }
+    }
+
+    #[test]
+    fn remote_endpoint_gets_a_local_notice_instead_of_a_diff_request() {
+        use crate::config::InspectorSectionConfig::Diff;
+        let mut state = diff_state(&[Diff]);
+        state.active_endpoint_id =
+            ClientEndpointId::Ssh(crate::client::endpoint::ProfileId::generate());
+        let mut outcome = ClientShellInput::default();
+        state.apply_inspector_action(InspectorAction::OpenDiff, &mut outcome);
+        assert!(outcome.actions.is_empty());
+        assert!(state.visible_endpoint_notice.is_some());
+        assert!(!state.inspector.open && !outcome.resize);
+    }
+
+    #[test]
+    fn diff_only_footer_prefix_i_requests_diff_without_modal_focus() {
+        use crate::config::InspectorSectionConfig::Diff;
+        let mut state = diff_state(&[Diff]);
+        assert!(state.config.inspector.footer);
+        assert_eq!(state.inspector.requested_width(), 0);
+        let mut outcome = ClientShellInput::default();
+        state.focus_inspector_from_keyboard(&mut outcome);
+        assert!(matches!(
+            diff_requests(&outcome)[..],
+            [crate::api::schema::Method::TabOpenDiff(_)]
+        ));
+        assert!(!state.inspector.focused && !state.inspector.open && !outcome.resize);
+
+        state.set_endpoint_methods(Some(Vec::new()));
+        let mut refused = ClientShellInput::default();
+        state.focus_inspector_from_keyboard(&mut refused);
+        assert!(refused.actions.is_empty());
+        assert!(
+            !state.inspector.focused,
+            "a refused request must not capture typing"
+        );
+    }
+
+    #[test]
+    fn remote_diff_notice_reappears_after_dismissal() {
+        use crate::config::InspectorSectionConfig::Diff;
+        let mut state = diff_state(&[Diff]);
+        state.active_endpoint_id =
+            ClientEndpointId::Ssh(crate::client::endpoint::ProfileId::generate());
+        for attempt in 0..2 {
+            let mut outcome = ClientShellInput::default();
+            state.apply_inspector_action(InspectorAction::OpenDiff, &mut outcome);
+            assert!(
+                outcome.actions.is_empty() && outcome.repaint,
+                "attempt {attempt}"
+            );
+            let notice = state.visible_endpoint_notice.take().expect("notice shown");
+            assert_eq!(notice.title, "Cannot open Diff");
+        }
+    }
+
     #[test]
     fn default_production_config_enables_the_inspector_with_every_section() {
         let state = chrome_state();
         assert!(state.config.inspector.footer);
         assert_eq!(state.inspector.width, 60);
-        assert_eq!(state.config.inspector.sections, InspectorSection::ALL);
+        assert_eq!(state.config.inspector.items, FooterItem::ALL);
+        assert_eq!(
+            state.config.inspector.sections,
+            [InspectorSection::Pr, InspectorSection::Usage]
+        );
     }
 
     #[test]
@@ -1724,7 +1916,7 @@ mod tests {
             "duplicates collapse, order is kept"
         );
         assert_eq!(state.inspector.section, InspectorSection::Usage);
-        assert!(!state.inspector.layout.shows(InspectorSection::Diff));
+        assert!(!state.inspector.layout.shows_diff());
 
         state.inspector.open = true;
         paint(&mut state, 120, 30);
@@ -1763,15 +1955,15 @@ mod tests {
             layout.step(InspectorSection::Pr, true),
             InspectorSection::Usage
         );
-        assert_eq!(
-            layout.step(InspectorSection::Diff, true),
-            InspectorSection::Usage
-        );
 
         let mut outcome = ClientShellInput::default();
-        state.toggle_inspector_section(InspectorSection::Diff, &mut outcome);
-        assert_eq!(state.inspector.section, InspectorSection::Usage);
-        assert!(!outcome.resize, "a hidden section cannot be opened");
+        state.focus_inspector_from_keyboard(&mut outcome);
+        assert!(state.inspector.focused);
+        state.handle_inspector_key(&key('d'), &mut outcome);
+        assert!(
+            outcome.actions.is_empty(),
+            "d is inert without a Diff button"
+        );
     }
 
     #[test]
@@ -1785,15 +1977,15 @@ mod tests {
 
     #[test]
     fn reload_applies_settings_but_a_dragged_width_keeps_priority() {
-        use crate::config::InspectorSectionConfig::Diff;
+        use crate::config::InspectorSectionConfig::Usage;
         let mut state = chrome_state();
         let mut config = Config::default();
         config.ui.inspector_width = 60;
-        config.ui.inspector_sections = vec![Diff];
+        config.ui.inspector_sections = vec![Usage];
         state.config.apply_live_config(&config, &[], &[]);
         state.inspector.apply_layout(state.config.inspector.clone());
         assert_eq!(state.inspector.width, 60);
-        assert_eq!(state.inspector.section, InspectorSection::Diff);
+        assert_eq!(state.inspector.section, InspectorSection::Usage);
 
         state.inspector.width = 52;
         state.inspector.width_manual = true;

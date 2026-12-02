@@ -882,7 +882,7 @@
           "type": "array of strings",
           "default": "[\"gh\", \"diff\", \"usage\"]",
           "values": ["gh", "diff", "usage"],
-          "description": "Select and order the native inspector tabs and footer controls. Omit usage to stop reading account reports."
+          "description": "Select and order footer entries. GH and Usage open the right panel. Diff opens a workspace tab. Omit usage to stop reading account reports."
         },
         {
           "key": "ui.sidebar_width",

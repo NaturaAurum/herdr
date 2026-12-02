@@ -494,7 +494,10 @@ impl ClientShellState {
             .iter()
             .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
             .and_then(|endpoint| endpoint.methods.as_ref())
-            .is_none_or(|methods| methods.contains(crate::api::api_method_name(method)))
+            .map_or_else(
+                || !matches!(method, crate::api::schema::Method::TabOpenDiff(_)),
+                |methods| methods.contains(crate::api::api_method_name(method)),
+            )
     }
 
     pub(super) fn focused_tab_count(&self) -> usize {

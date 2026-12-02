@@ -631,7 +631,28 @@ fn restore_tab(
             continue;
         }
 
-        let runtime_result = {
+        let native_diff = saved_launch_argv
+            .as_deref()
+            .is_some_and(crate::cli::is_native_diff_argv);
+        let runtime_result = if native_diff && !was_imported {
+            crate::cli::native_diff_argv().and_then(|argv| {
+                TerminalRuntime::spawn_argv_command(
+                    *id,
+                    rows,
+                    cols,
+                    cwd.clone(),
+                    &argv,
+                    &launch_env,
+                    crate::pane::AgentDetection::Disabled,
+                    runtime_context.scrollback_limit_bytes,
+                    crate::terminal_theme::TerminalTheme::default(),
+                    None,
+                    runtime_context.events.clone(),
+                    runtime_context.render_notify.clone(),
+                    runtime_context.render_dirty.clone(),
+                )
+            })
+        } else {
             #[cfg(unix)]
             if let Some(imported) = imported_runtime {
                 TerminalRuntime::from_handoff_fd(
@@ -688,8 +709,10 @@ fn restore_tab(
             Ok(runtime) => {
                 let terminal_id = TerminalId::alloc();
                 let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone());
-                if was_imported {
-                    if let Some(argv) = saved_launch_argv {
+                if let Some(argv) = saved_launch_argv {
+                    if native_diff {
+                        terminal = terminal.with_launch_argv(argv);
+                    } else if was_imported {
                         terminal = terminal.with_launch_argv(argv).with_respawn_shell_on_exit();
                     }
                 }
@@ -1020,6 +1043,22 @@ mod tests {
             .join(name)
             .display()
             .to_string()
+    }
+
+    #[test]
+    fn native_diff_argv_whitelist_is_exact() {
+        let argv = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(crate::cli::is_native_diff_argv(&argv(&["herdrd", "diff"])));
+        assert!(!crate::cli::is_native_diff_argv(&argv(&[
+            "/bin/herdrd",
+            "diff"
+        ])));
+        assert!(!crate::cli::is_native_diff_argv(&argv(&[
+            "herdrd", "diff", "x"
+        ])));
+        assert!(!crate::cli::is_native_diff_argv(&argv(&[
+            "sh", "-c", "diff"
+        ])));
     }
 
     #[cfg(windows)]

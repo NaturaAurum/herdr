@@ -254,6 +254,10 @@ mod tests {
             actual.remove("pane.link.resolve").as_deref(),
             Some("f5e4a3e01453ae7b188f127ce951c12c20e0bebcc17cc364eeb6d1a01fd5bf81")
         );
+        assert_eq!(
+            actual.remove("tab.open_diff").as_deref(),
+            Some("e671aacb12a271e358233c9b9b35a37b2705ac750b6a0980033051abd2dffc3b")
+        );
 
         assert_eq!(
             actual, expected,

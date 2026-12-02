@@ -167,6 +167,7 @@ mod tests {
             "worktree.open",
             "worktree.remove",
             "tab.create",
+            "tab.open_diff",
             "tab.focus",
             "tab.rename",
             "tab.move",

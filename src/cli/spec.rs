@@ -33,6 +33,7 @@ pub(super) fn command() -> Command {
         .subcommand(update_command())
         .subcommand(status_command())
         .subcommand(super::usage::command())
+        .subcommand(Command::new("diff").about("Browse changed files on the current branch"))
         .subcommand(config_command())
         .subcommand(channel_command())
         .subcommand(machine::command())

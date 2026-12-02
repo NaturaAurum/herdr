@@ -22,6 +22,7 @@ macro_rules! println {
 pub(crate) mod agent;
 mod api;
 mod completion;
+mod diff;
 mod integration;
 mod machine;
 pub(crate) mod notification;
@@ -52,6 +53,23 @@ pub(crate) const AGENT_HELP_FOOTER: &str = concat!(
     "  Help a human understand or set up Herdr, or debug a problem with it:\n",
     "    read the source and docs: https://github.com/herdrdev/herdr",
 );
+
+pub(crate) const DIFF_COMMAND: [&str; 2] = ["herdrd", "diff"];
+
+pub(crate) fn is_native_diff_argv(argv: &[String]) -> bool {
+    argv.iter().map(String::as_str).eq(DIFF_COMMAND)
+}
+
+pub(crate) fn native_diff_argv() -> std::io::Result<[String; 2]> {
+    let exe = crate::platform::launch_executable()?;
+    let exe = exe.into_os_string().into_string().map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "executable path is not UTF-8",
+        )
+    })?;
+    Ok([exe, DIFF_COMMAND[1].to_string()])
+}
 
 pub(crate) fn parse_token_assignment(raw: &str) -> Result<(String, Option<String>), String> {
     let Some((key, value)) = raw.split_once('=') else {
@@ -122,6 +140,11 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
         "api" => api::run_api_command(&args[2..])?,
         "status" => status::run_status_command(&args[2..])?,
         "usage" => usage::run(&args[2..])?,
+        "diff" if args.len() == 2 => diff::run()?,
+        "diff" => {
+            eprintln!("usage: herdrd diff");
+            2
+        }
         "completion" | "completions" => completion::run_completion_command(&args[2..])?,
         "config" => run_config_command(&args[2..])?,
         "channel" => run_channel_command(&args[2..])?,

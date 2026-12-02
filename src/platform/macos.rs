@@ -26,18 +26,27 @@ pub(crate) use super::unix_common::{
 mod bootstrap;
 pub(crate) use bootstrap::{configure_server_daemon_context, prepare_server_process};
 
-pub(crate) fn offline_sem_command() -> Result<std::process::Command, &'static str> {
-    let path = std::env::var_os("PATH").ok_or("sem is not on PATH")?;
-    let sem = std::env::split_paths(&path)
+fn viewer_command(name: &str, missing: &'static str) -> Result<Command, &'static str> {
+    let path = std::env::var_os("PATH").ok_or(missing)?;
+    let program = std::env::split_paths(&path)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("sem"))
+        .map(|dir| dir.join(name))
         .find(|path| path.is_file())
-        .ok_or("Install sem to view semantic diffs")?;
-    let mut cmd = std::process::Command::new("/usr/bin/sandbox-exec");
-    // sem can upload diffs based on repository-local consent even without SEM_CLOUD.
+        .ok_or(missing)?;
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    // Git filters and sem's repo-local cloud setting must not send checkout data.
     cmd.args(["-p", "(version 1)(allow default)(deny network*)"])
-        .arg(sem)
-        .env_remove("SEM_CLOUD");
+        .arg(program);
+    Ok(cmd)
+}
+
+pub(crate) fn review_git_command() -> Result<Command, &'static str> {
+    viewer_command("git", "Install Git to view branch changes")
+}
+
+pub(crate) fn offline_sem_command() -> Result<Command, &'static str> {
+    let mut cmd = viewer_command("sem", "Install sem to view semantic diffs")?;
+    cmd.env_remove("SEM_CLOUD");
     Ok(cmd)
 }
 
